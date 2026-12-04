@@ -330,7 +330,7 @@ const VPN_VARIANTS: &[AppVariant] = &[
         slot: AppId::Happ,
         title: "Hiddify",
         description: "Универсальный кроссплатформенный прокси-клиент",
-        winget_id: "Hiddify.HiddifyNext",
+        winget_id: "Hiddify.Next",
         official_host: "hiddify.com",
         direct_installer_url: None,
         official_page_url: "https://hiddify.com/",
@@ -921,7 +921,7 @@ mod tests {
             .map(|v| v.winget_id)
             .collect();
         assert!(vpn_ids.contains(&"Happ.Happ"));
-        assert!(vpn_ids.contains(&"Hiddify.HiddifyNext"));
+        assert!(vpn_ids.contains(&"Hiddify.Next"));
         assert!(vpn_ids.contains(&"2dust.v2rayN"));
         assert!(vpn_ids.contains(&"AmneziaVPN.AmneziaVPN"));
 

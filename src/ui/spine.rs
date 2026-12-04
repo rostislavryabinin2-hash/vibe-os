@@ -1331,9 +1331,14 @@ impl CleanSpineShell {
 
         {
             // Projects card header
+            let proj_hdr = if state.disk_mounted {
+                tr(l, "Проекты на диске V:", "Projects on V:")
+            } else {
+                tr(l, "Проекты (VibeOS\\projects)", "Projects (Local)")
+            };
             texts.push(
                 TextItem::new(
-                    tr(l, "Проекты на диске V:", "Projects on V:"),
+                    proj_hdr,
                     room_x + 20.0,
                     panel_y + 18.0,
                     15.5,
@@ -1413,18 +1418,25 @@ impl CleanSpineShell {
                     1.0,
                     0.0,
                 ));
-                texts.push(
-                    TextItem::centered_in(
-                        tr(
-                            l,
-                            "Папка V:\\projects пуста — нажми «+ Новый проект» справа",
-                            "V:\\projects is empty — click \"+ New Project\" above",
-                        ),
-                        empty_rect,
-                        13.5,
-                        [142, 156, 172, 225],
-                    ),
-                );
+                let empty_msg = if state.disk_mounted {
+                    tr(
+                        l,
+                        "Папка V:\\projects пуста — нажми «+ Новый проект» справа",
+                        "V:\\projects is empty — click \"+ New Project\" above",
+                    )
+                } else {
+                    tr(
+                        l,
+                        "Проектов пока нет — нажми «+ Новый проект» справа",
+                        "No projects yet — click \"+ New Project\" above",
+                    )
+                };
+                texts.push(TextItem::centered_in(
+                    empty_msg,
+                    empty_rect,
+                    13.5,
+                    [142, 156, 172, 225],
+                ));
             } else {
                 for (idx, proj) in state.projects.iter().take(max_items).enumerate() {
                     let col = (idx % cols) as f32;

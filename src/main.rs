@@ -181,7 +181,8 @@ impl VibeOsApp {
             state.palette_lines = vec!["Search V: files or run shell commands (git, cargo, npm)".into()];
         }
         state.notice = startup_notice;
-        let proj_dir = cfg.projects_dir();
+        let proj_dir = cfg.effective_projects_dir();
+        let _ = std::fs::create_dir_all(&proj_dir);
         let palette_cwd = if proj_dir.is_dir() {
             proj_dir
         } else {
@@ -234,7 +235,7 @@ impl VibeOsApp {
         } else {
             self.state.disk_mounted = false;
         }
-        let proj_dir = self.cfg.projects_dir();
+        let proj_dir = self.cfg.effective_projects_dir();
         if proj_dir.is_dir() && !self.palette_cwd.is_dir() {
             self.palette_cwd = proj_dir.clone();
         }
@@ -323,11 +324,11 @@ impl VibeOsApp {
 
         if resolved_exe.is_some() {
             self.state.apps[idx].install_state = InstallState::Installed;
-            self.state.notice = Some(format!(
-                "В слот «{}» назначен {}",
-                slot.role_title(),
-                chosen.title
-            ));
+            self.state.notice = Some(if self.state.ui_lang.is_en() {
+                format!("Assigned {} to {}", chosen.title, slot.role_title_en())
+            } else {
+                format!("В слот «{}» назначен {}", slot.role_title(), chosen.title)
+            });
             self.dirty = true;
         } else {
             self.state.apps[idx].install_state = InstallState::NotInstalled;
@@ -348,10 +349,14 @@ impl VibeOsApp {
                 pill.installing = true;
             }
         }
-        self.state.notice = Some(format!(
-            "Скачиваем и устанавливаем {} с официального источника...",
-            title
-        ));
+        self.state.notice = Some(if self.state.ui_lang.is_en() {
+            format!("Downloading & installing {} from official source...", title)
+        } else {
+            format!(
+                "Скачиваем и устанавливаем {} с официального источника...",
+                title
+            )
+        });
         self.dirty = true;
 
         let proxy = self.proxy.clone();
@@ -374,10 +379,14 @@ impl VibeOsApp {
         }
         let title = card.title.clone();
         card.state = InstallState::Installing;
-        self.state.notice = Some(format!(
-            "Скачиваем и устанавливаем {} с официального источника...",
-            title
-        ));
+        self.state.notice = Some(if self.state.ui_lang.is_en() {
+            format!("Downloading & installing {} from official source...", title)
+        } else {
+            format!(
+                "Скачиваем и устанавливаем {} с официального источника...",
+                title
+            )
+        });
         self.dirty = true;
 
         let proxy = self.proxy.clone();
@@ -480,7 +489,7 @@ impl VibeOsApp {
                 if lower == "cd" || lower.starts_with("cd ") {
                     let arg = cmd[2..].trim().trim_matches('"');
                     let next_dir = if arg.is_empty() {
-                        let p = self.cfg.projects_dir();
+                        let p = self.cfg.effective_projects_dir();
                         if p.is_dir() { p } else { PathBuf::from(r"C:\") }
                     } else if arg == ".." {
                         self.palette_cwd
@@ -497,11 +506,17 @@ impl VibeOsApp {
                     };
                     if next_dir.is_dir() {
                         self.palette_cwd = next_dir;
-                        self.state.palette_lines =
-                            vec![format!("Текущая папка: {}", self.palette_cwd.display())];
+                        self.state.palette_lines = vec![if self.state.ui_lang.is_en() {
+                            format!("Working directory: {}", self.palette_cwd.display())
+                        } else {
+                            format!("Текущая папка: {}", self.palette_cwd.display())
+                        }];
                     } else {
-                        self.state.palette_lines =
-                            vec![format!("Папка не найдена: {}", next_dir.display())];
+                        self.state.palette_lines = vec![if self.state.ui_lang.is_en() {
+                            format!("Directory not found: {}", next_dir.display())
+                        } else {
+                            format!("Папка не найдена: {}", next_dir.display())
+                        }];
                     }
                     self.dirty = true;
                     return;
@@ -509,7 +524,11 @@ impl VibeOsApp {
 
                 let cwd = self.palette_cwd.clone();
                 let proxy = self.proxy.clone();
-                self.state.palette_lines = vec![format!("> {}  (выполняется...)", cmd)];
+                self.state.palette_lines = vec![if self.state.ui_lang.is_en() {
+                    format!("> {}  (running...)", cmd)
+                } else {
+                    format!("> {}  (выполняется...)", cmd)
+                }];
                 std::thread::Builder::new()
                     .name("vibe-palette-cmd".into())
                     .spawn(move || {
@@ -520,13 +539,20 @@ impl VibeOsApp {
                     .ok();
             }
             PaletteIntent::SearchQuery(q) => {
-                let root = self.cfg.projects_dir();
+                let root = self.cfg.effective_projects_dir();
                 let hits = search_vibe_files(&root, &q, 12);
                 if hits.is_empty() {
-                    self.state.palette_lines =
-                        vec![format!("Ничего не найдено на V:\\ по запросу «{}»", q)];
+                    self.state.palette_lines = vec![if self.state.ui_lang.is_en() {
+                        format!("No matches for \"{}\"", q)
+                    } else {
+                        format!("Ничего не найдено по запросу «{}»", q)
+                    }];
                 } else {
-                    let mut lines = vec![format!("Найдено на V:\\projects ({}):", hits.len())];
+                    let mut lines = vec![if self.state.ui_lang.is_en() {
+                        format!("Matches ({}):", hits.len())
+                    } else {
+                        format!("Найдено ({}):", hits.len())
+                    }];
                     lines.extend(hits);
                     self.state.palette_lines = lines;
                 }
@@ -669,19 +695,24 @@ impl VibeOsApp {
                 }
             }
             SpineAction::CreateProject => {
-                let root = self.cfg.projects_dir();
+                let root = self.cfg.effective_projects_dir();
                 let name = next_auto_project_name(&self.projects);
                 match create_vibe_project(&root, &name) {
                     Ok(path) => {
                         self.refresh_disk_and_projects();
-                        self.state.notice = Some(format!("Создан проект {}", path.display()));
+                        self.state.notice = Some(if self.state.ui_lang.is_en() {
+                            format!("Created project {}", path.display())
+                        } else {
+                            format!("Создан проект {}", path.display())
+                        });
                         self.dirty = true;
                     }
                     Err(e) => {
-                        self.state.notice = Some(format!(
-                            "Не удалось создать проект на {}:\\ ({})",
-                            self.cfg.drive_letter, e
-                        ));
+                        self.state.notice = Some(if self.state.ui_lang.is_en() {
+                            format!("Failed to create project ({})", e)
+                        } else {
+                            format!("Не удалось создать проект ({})", e)
+                        });
                         self.dirty = true;
                     }
                 }
@@ -691,14 +722,22 @@ impl VibeOsApp {
                     self.state.muted = muted;
                     self.dirty = true;
                 } else {
-                    self.state.notice = Some("Аудиоустройство не найдено".into());
+                    self.state.notice = Some(if self.state.ui_lang.is_en() {
+                        "Audio device not found".into()
+                    } else {
+                        "Аудиоустройство не найдено".into()
+                    });
                     self.dirty = true;
                 }
             }
             SpineAction::SleepPc => {
                 let ok = unsafe { SetSuspendState(0, 0, 0) != 0 };
                 if !ok {
-                    self.state.notice = Some("Не удалось перевести ПК в сон".into());
+                    self.state.notice = Some(if self.state.ui_lang.is_en() {
+                        "Could not put PC to sleep".into()
+                    } else {
+                        "Не удалось перевести ПК в сон".into()
+                    });
                     self.dirty = true;
                 }
             }

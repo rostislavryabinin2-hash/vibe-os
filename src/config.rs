@@ -214,6 +214,19 @@ impl VibeConfig {
         PathBuf::from(format!(r"{}:\projects", self.drive_letter.to_ascii_uppercase()))
     }
 
+    /// Returns `V:\projects` when the VHDX drive is mounted, or `%USERPROFILE%\VibeOS\projects`
+    /// in Safe Mode so creating/opening projects works cleanly out of the box without Admin.
+    pub fn effective_projects_dir(&self) -> PathBuf {
+        let drive_root = PathBuf::from(format!(r"{}:\", self.drive_letter.to_ascii_uppercase()));
+        if drive_root.exists() {
+            self.projects_dir()
+        } else {
+            let user_profile = std::env::var("USERPROFILE")
+                .unwrap_or_else(|_| r"C:\Users\Public".to_string());
+            PathBuf::from(format!(r"{}\VibeOS\projects", user_profile))
+        }
+    }
+
     pub fn chrome_profile_dir(&self) -> PathBuf {
         PathBuf::from(format!(
             r"{}:\chrome-profile",

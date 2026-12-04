@@ -247,6 +247,32 @@ fn query_global_ram_mb() -> (u64, u64) {
     (0, 0)
 }
 
+/// Returns physical WorkingSetSize bytes (matches Windows Task Manager "Memory" column).
+fn query_pid_working_set_bytes(pid: u32) -> u64 {
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return 0;
+        };
+        let mut pmc = PROCESS_MEMORY_COUNTERS {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        let bytes = if GetProcessMemoryInfo(
+            handle,
+            &mut pmc,
+            size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+        .is_ok()
+        {
+            pmc.WorkingSetSize as u64
+        } else {
+            0
+        };
+        let _ = CloseHandle(handle);
+        bytes
+    }
+}
+
 /// Returns PrivateUsage bytes (private committed memory without double-counting shared
 /// DLL/GPU pages across multi-process browsers/Electron), falling back to WorkingSetSize.
 fn query_pid_private_bytes(pid: u32) -> u64 {
@@ -313,7 +339,8 @@ fn query_process_memory_breakdown(slot_exes: &[String; AppId::COUNT]) -> Process
                             app_bytes[idx].saturating_add(query_pid_private_bytes(pid));
                         app_pids.push((id, pid));
                     } else if pid == self_pid || name == "vibe-watchdog.exe" {
-                        vibe_bytes = vibe_bytes.saturating_add(query_pid_private_bytes(pid));
+                        // Use physical WorkingSet for VibeOS itself so the HUD matches Task Manager (~18-25 MB)
+                        vibe_bytes = vibe_bytes.saturating_add(query_pid_working_set_bytes(pid));
                     }
 
                     if Process32NextW(snap, &mut entry).is_err() {
