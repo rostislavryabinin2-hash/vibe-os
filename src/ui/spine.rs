@@ -203,6 +203,28 @@ impl CleanSpineShell {
             .map(|(_, a)| a)
     }
 
+    /// Static hitboxes for left spine cards (never shifted by spring slide, preventing hover oscillation).
+    fn rail_hitboxes(vp: [f32; 2]) -> [Hitbox; 4] {
+        let base_x = 34.0;
+        let card_w = 278.0 + 22.0;
+        let card_h = 128.0;
+        let gap = 16.0;
+        let total_h = card_h * 4.0 + gap * 3.0;
+        let start_y = ((vp[1] - total_h) * 0.5 + 20.0).max(88.0);
+
+        let mut out = [Hitbox::new(0.0, 0.0, 0.0, 0.0); 4];
+        for i in 0..4 {
+            out[i] = Hitbox::new(
+                base_x,
+                start_y + i as f32 * (card_h + gap),
+                card_w,
+                card_h,
+            );
+        }
+        out
+    }
+
+    /// Visual boxes for rendering left spine cards with smooth spring slide.
     fn rail_boxes(&self, vp: [f32; 2]) -> [Hitbox; 4] {
         let base_x = 34.0;
         let card_w = 278.0;
@@ -225,6 +247,11 @@ impl CleanSpineShell {
     }
 
     pub fn hitboxes(&self, vp: [f32; 2], state: &CleanOsState) -> Vec<(Hitbox, SpineAction)> {
+        // When command palette overlay is open, block all underlying background buttons
+        if state.palette_open {
+            return Vec::new();
+        }
+
         let mut list = Vec::new();
 
         // Top bar interactive controls (right side)
@@ -238,8 +265,8 @@ impl CleanSpineShell {
             SpineAction::ExitToWindows,
         ));
 
-        // Left spine apps
-        for (i, hb) in self.rail_boxes(vp).iter().enumerate() {
+        // Left spine apps (static hitboxes to avoid hover oscillation)
+        for (i, hb) in Self::rail_hitboxes(vp).iter().enumerate() {
             list.push((*hb, SpineAction::SelectApp(AppId::ALL[i])));
         }
 
@@ -861,5 +888,40 @@ mod tests {
                 t.text
             );
         }
+    }
+
+    #[test]
+    fn test_palette_blocks_background_hitboxes_and_rail_hitboxes_stay_static() {
+        let vp = [1920.0_f32, 1080.0_f32];
+        let mut shell = CleanSpineShell::new();
+        let mut state = CleanOsState::initial(true);
+
+        // Hover on left edge of 2nd card (x=38) — hitbox must NOT move out from under pointer
+        let initial_boxes = shell.hitboxes(vp, &state);
+        let gemini_hb_before = initial_boxes
+            .iter()
+            .find(|(_, a)| *a == SpineAction::SelectApp(AppId::Gemini))
+            .unwrap()
+            .0;
+
+        let edge_pt = [gemini_hb_before.x + 4.0, gemini_hb_before.y + 40.0];
+        for _ in 0..40 {
+            shell.update(1.0 / 60.0, edge_pt, vp, &state);
+        }
+        assert_eq!(
+            shell.action_at(edge_pt, vp, &state),
+            Some(SpineAction::SelectApp(AppId::Gemini)),
+            "hovering left edge of card must not oscillate out of hitbox"
+        );
+
+        // When palette is open, clicking top-right Exit/Reboot must NOT trigger background actions
+        state.palette_open = true;
+        let palette_boxes = shell.hitboxes(vp, &state);
+        assert!(
+            !palette_boxes
+                .iter()
+                .any(|(_, a)| matches!(a, SpineAction::ExitToWindows | SpineAction::RebootPc)),
+            "open palette must block background hitboxes"
+        );
     }
 }

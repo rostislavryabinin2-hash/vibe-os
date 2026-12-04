@@ -1,10 +1,13 @@
 use crate::config::VibeConfig;
 use std::fs;
 use std::io;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::core::PCWSTR;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiskState {
@@ -136,7 +139,12 @@ pub fn query_disk_stats(drive_letter: char) -> io::Result<DiskStats> {
             Some(&mut total),
             Some(&mut total_free),
         )
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("GetDiskFreeSpaceExW failed: {}", e)))?;
+        .map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::Other,
+                format!("GetDiskFreeSpaceExW failed: {}", e),
+            )
+        })?;
     }
 
     Ok(DiskStats {
@@ -146,16 +154,38 @@ pub fn query_disk_stats(drive_letter: char) -> io::Result<DiskStats> {
     })
 }
 
+/// Checks via PowerShell storage cmdlets if `vhdx_path` is already attached (and on which letter).
+fn query_attached_vhdx_letter(vhdx_path: &Path) -> Option<char> {
+    let escaped = vhdx_path.to_string_lossy().replace('\'', "''");
+    let ps = format!(
+        "$img = Get-DiskImage -ImagePath '{}' -ErrorAction SilentlyContinue; \
+         if ($img -and $img.Attached) {{ \
+           $p = Get-Disk -Number $img.Number -ErrorAction SilentlyContinue | Get-Partition -ErrorAction SilentlyContinue | Where-Object {{ $_.DriveLetter }} | Select-Object -First 1; \
+           if ($p) {{ $p.DriveLetter }} else {{ '?' }} \
+         }}",
+        escaped
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    txt.chars().next().filter(|c| c.is_ascii_alphabetic())
+}
+
 pub fn detect_disk_state(vhdx_path: &Path, target_letter: char) -> DiskState {
+    if !vhdx_path.exists() {
+        return DiskState::Missing;
+    }
+    if let Some(letter) = query_attached_vhdx_letter(vhdx_path) {
+        return DiskState::MountedAt(letter.to_ascii_uppercase());
+    }
     let root = PathBuf::from(format!("{}:\\", target_letter.to_ascii_uppercase()));
-    if root.exists() {
+    if root.exists() && root.join("vibe-os").exists() {
         return DiskState::MountedAt(target_letter.to_ascii_uppercase());
     }
-    if vhdx_path.exists() {
-        DiskState::Detached
-    } else {
-        DiskState::Missing
-    }
+    DiskState::Detached
 }
 
 fn run_diskpart(script: &str) -> io::Result<()> {
@@ -168,6 +198,7 @@ fn run_diskpart(script: &str) -> io::Result<()> {
     let output = Command::new("diskpart")
         .arg("/s")
         .arg(&tmp_script)
+        .creation_flags(CREATE_NO_WINDOW)
         .output();
 
     let _ = fs::remove_file(&tmp_script);
@@ -184,17 +215,57 @@ fn run_diskpart(script: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Idempotently mounts an existing VHDX and ensures its partition has `target_letter`,
+/// tolerating Windows PnP auto-assigning the letter on attach.
+fn attach_and_ensure_letter_ps(vhdx_path: &Path, target_letter: char) -> io::Result<()> {
+    let escaped = vhdx_path.to_string_lossy().replace('\'', "''");
+    let letter = target_letter.to_ascii_uppercase();
+    let ps = format!(
+        "$ErrorActionPreference='Stop'; \
+         $img = Get-DiskImage -ImagePath '{p}'; \
+         if (-not $img.Attached) {{ Mount-DiskImage -ImagePath '{p}' | Out-Null; Start-Sleep -Milliseconds 600; $img = Get-DiskImage -ImagePath '{p}'; }} \
+         $part = Get-Disk -Number $img.Number | Get-Partition | Where-Object {{ $_.Type -ne 'Reserved' }} | Select-Object -First 1; \
+         if ($part -and $part.DriveLetter -ne '{l}') {{ Set-Partition -DiskNumber $img.Number -PartitionNumber $part.PartitionNumber -NewDriveLetter '{l}' }}",
+        p = escaped,
+        l = letter
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("Mount-DiskImage failed: {}", err.trim()),
+        ));
+    }
+    Ok(())
+}
+
 pub fn ensure_vibe_disk_mounted(cfg: &VibeConfig) -> io::Result<DiskStats> {
     if let Some(parent) = cfg.vhdx_path.parent() {
         fs::create_dir_all(parent)?;
     }
 
     let state = detect_disk_state(&cfg.vhdx_path, cfg.drive_letter);
-    let actions = plan_vhdx_actions(state, cfg.drive_letter, cfg.size_gb);
-    let script = build_diskpart_script(&cfg.vhdx_path, &actions);
-
-    if !script.trim().is_empty() {
-        run_diskpart(&script)?;
+    match state {
+        DiskState::Missing => {
+            let actions = plan_vhdx_actions(DiskState::Missing, cfg.drive_letter, cfg.size_gb);
+            let script = build_diskpart_script(&cfg.vhdx_path, &actions);
+            run_diskpart(&script)?;
+        }
+        DiskState::Detached | DiskState::MountedAt(_) => {
+            if state != DiskState::MountedAt(cfg.drive_letter.to_ascii_uppercase()) {
+                // Prefer PowerShell Mount-DiskImage + Set-Partition (handles PnP auto-letter cleanly),
+                // fall back to diskpart if unavailable.
+                if attach_and_ensure_letter_ps(&cfg.vhdx_path, cfg.drive_letter).is_err() {
+                    let actions = plan_vhdx_actions(state, cfg.drive_letter, cfg.size_gb);
+                    let script = build_diskpart_script(&cfg.vhdx_path, &actions);
+                    run_diskpart(&script)?;
+                }
+            }
+        }
     }
 
     init_vibe_disk_layout(cfg.drive_letter)?;
@@ -243,7 +314,6 @@ mod tests {
             vec![VhdxAction::InitDirs('V')]
         );
 
-        // If mounted on a different letter, reassign without formatting!
         assert_eq!(
             plan_vhdx_actions(DiskState::MountedAt('Z'), 'V', 50),
             vec![VhdxAction::AssignLetter('V'), VhdxAction::InitDirs('V')]

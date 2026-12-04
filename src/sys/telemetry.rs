@@ -39,6 +39,7 @@ pub struct SystemSnapshot {
     pub layout_lang: String,
     pub net_online: bool,
     pub happ_active: bool,
+    pub foreground_app: Option<AppId>,
     pub time_str: String,
 }
 
@@ -124,6 +125,7 @@ impl TelemetrySampler {
         let (volume_pct, muted) = query_audio_state();
         let layout_lang = query_keyboard_lang();
         let net_online = query_network_online();
+        let foreground_app = query_foreground_app(&app_pids);
         let time_str = query_local_time_hm();
 
         SystemSnapshot {
@@ -140,6 +142,7 @@ impl TelemetrySampler {
             layout_lang,
             net_online,
             happ_active,
+            foreground_app,
             time_str,
         }
     }
@@ -325,6 +328,24 @@ pub fn query_network_online() -> bool {
             ptr = adapter.Next;
         }
         false
+    }
+}
+
+pub fn query_foreground_app(app_pids: &[(AppId, u32)]) -> Option<AppId> {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        app_pids
+            .iter()
+            .find(|(_, p)| *p == pid)
+            .map(|(id, _)| *id)
     }
 }
 

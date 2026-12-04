@@ -1,7 +1,7 @@
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -85,10 +85,12 @@ pub fn run_micro_terminal_command(cmd: &str, cwd: &Path) -> Vec<String> {
     } else {
         Path::new("C:\\")
     };
+    let utf8_cmd = format!("chcp 65001 >nul & {}", cmd);
     let output = Command::new("cmd")
         .arg("/C")
-        .arg(cmd)
+        .arg(utf8_cmd)
         .current_dir(effective_cwd)
+        .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 

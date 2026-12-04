@@ -45,13 +45,23 @@ impl RamDietTracker {
         focused: Option<AppId>,
         running_pids: &[(AppId, u32)],
     ) -> Vec<DietAction> {
+        let active: Vec<AppId> = focused.into_iter().collect();
+        self.evaluate_multi(now_secs, &active, running_pids)
+    }
+
+    pub fn evaluate_multi(
+        &mut self,
+        now_secs: u64,
+        active_apps: &[AppId],
+        running_pids: &[(AppId, u32)],
+    ) -> Vec<DietAction> {
         let mut actions = Vec::new();
         let active_pid_set: HashSet<u32> = running_pids.iter().map(|(_, p)| *p).collect();
         self.throttled_pids.retain(|p| active_pid_set.contains(p));
 
-        if let Some(foc) = focused {
-            self.last_focused_at.insert(foc, now_secs);
-            self.throttled_apps.remove(&foc);
+        for &act in active_apps {
+            self.last_focused_at.insert(act, now_secs);
+            self.throttled_apps.remove(&act);
         }
 
         for &(app_id, pid) in running_pids {
@@ -59,7 +69,7 @@ impl RamDietTracker {
                 continue;
             }
 
-            if focused == Some(app_id) {
+            if active_apps.contains(&app_id) {
                 if self.throttled_pids.remove(&pid) {
                     actions.push(DietAction::DisableEcoQoS(pid));
                 }
@@ -70,9 +80,16 @@ impl RamDietTracker {
             if now_secs.saturating_sub(last_seen) >= self.idle_threshold_secs
                 && self.throttled_pids.insert(pid)
             {
-                self.throttled_apps.insert(app_id);
                 actions.push(DietAction::EnableEcoQoS(pid));
                 actions.push(DietAction::TrimWorkingSet(pid));
+            }
+        }
+
+        // Recompute throttled_apps from currently throttled live PIDs so exited apps clear cleanly
+        self.throttled_apps.clear();
+        for &(app_id, pid) in running_pids {
+            if self.throttled_pids.contains(&pid) {
+                self.throttled_apps.insert(app_id);
             }
         }
 
@@ -110,15 +127,12 @@ mod tests {
             (AppId::Happ, 400),
         ];
 
-        // At t=0, Antigravity is focused; Chrome & Gemini start background timer
         let a0 = diet.evaluate(0, Some(AppId::Antigravity), &pids);
         assert!(a0.is_empty());
 
-        // At t=59s still below threshold
         let a59 = diet.evaluate(59, Some(AppId::Antigravity), &pids);
         assert!(a59.is_empty());
 
-        // At t=61s Chrome and Gemini enter EcoQoS + trim, Antigravity & Happ untouched
         let a61 = diet.evaluate(61, Some(AppId::Antigravity), &pids);
         assert!(a61.contains(&DietAction::EnableEcoQoS(200)));
         assert!(a61.contains(&DietAction::TrimWorkingSet(200)));
@@ -127,17 +141,30 @@ mod tests {
         assert!(!a61.contains(&DietAction::EnableEcoQoS(100)));
         assert!(!a61.contains(&DietAction::EnableEcoQoS(400)));
 
-        // At t=70s already throttled -> no spam
         let a70 = diet.evaluate(70, Some(AppId::Antigravity), &pids);
         assert!(a70.is_empty());
 
-        // User switches to Chrome at t=80s -> Chrome immediately exits EcoQoS
         let a80 = diet.evaluate(80, Some(AppId::Chrome), &pids);
         assert_eq!(a80, vec![DietAction::DisableEcoQoS(300)]);
 
-        // Even after 500s with Chrome focused, Antigravity (100) and Happ (400) are NEVER throttled!
         let a500 = diet.evaluate(500, Some(AppId::Chrome), &pids);
         assert!(!a500.contains(&DietAction::EnableEcoQoS(100)));
         assert!(!a500.contains(&DietAction::EnableEcoQoS(400)));
+    }
+
+    #[test]
+    fn test_ram_diet_respects_multiple_active_split_apps_and_clears_closed_apps() {
+        let mut diet = RamDietTracker::new(60);
+        let pids = [(AppId::Antigravity, 100), (AppId::Chrome, 300)];
+
+        let _ = diet.evaluate_multi(0, &[AppId::Antigravity, AppId::Chrome], &pids);
+        let acts = diet.evaluate_multi(120, &[AppId::Antigravity, AppId::Chrome], &pids);
+        assert!(acts.is_empty(), "visible split app must never be throttled");
+
+        let _ = diet.evaluate_multi(200, &[AppId::Antigravity], &pids);
+        assert!(diet.is_app_throttled(AppId::Chrome));
+
+        let _ = diet.evaluate_multi(210, &[AppId::Antigravity], &[(AppId::Antigravity, 100)]);
+        assert!(!diet.is_app_throttled(AppId::Chrome));
     }
 }

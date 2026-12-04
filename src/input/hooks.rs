@@ -38,6 +38,12 @@ fn is_win_vk(vk: u32) -> bool {
 }
 
 impl WinTapDetector {
+    /// Clears stale state after Win+L (Secure Desktop swallows key-up events).
+    pub fn reset_if_stale(&mut self) {
+        self.win_down = false;
+        self.combo_used = false;
+    }
+
     pub fn on_key(&mut self, vk: u32, is_down: bool) -> Option<HotkeyEvent> {
         if is_win_vk(vk) {
             if is_down {
@@ -97,6 +103,8 @@ pub fn is_top_left_hot_corner(x: i32, y: i32) -> bool {
 struct HookRuntime {
     callback: Box<dyn Fn(HotkeyEvent) + Send + 'static>,
     win_tap: WinTapDetector,
+    win_pressed_at: Option<Instant>,
+    palette_key_held: bool,
     last_corner_fire: Option<Instant>,
 }
 
@@ -123,12 +131,36 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
             && let Some(lock) = HOOK_STATE.get()
             && let Ok(mut rt) = lock.lock()
         {
+            if is_up && kb.vkCode == VK_SPACE.0 as u32 {
+                rt.palette_key_held = false;
+            }
+
+            // Reset stale Win state if Secure Desktop (Win+L) swallowed the previous key-up
+            if is_down && is_win_vk(kb.vkCode) {
+                if let Some(t) = rt.win_pressed_at
+                    && t.elapsed() > Duration::from_secs(2)
+                {
+                    rt.win_tap.reset_if_stale();
+                }
+                rt.win_pressed_at = Some(Instant::now());
+            } else if is_up && is_win_vk(kb.vkCode) {
+                rt.win_pressed_at = None;
+            }
+
             if let Some(ev) = rt.win_tap.on_key(kb.vkCode, is_down) {
                 (rt.callback)(ev);
             } else if let Some(ev) = match_hotkey(kb.vkCode, is_down, current_modifiers()) {
-                (rt.callback)(ev);
-                // Swallow Alt+Space so Windows system menu doesn't pop up
                 if ev == HotkeyEvent::OpenPalette {
+                    if rt.palette_key_held {
+                        return LRESULT(1);
+                    }
+                    rt.palette_key_held = true;
+                    (rt.callback)(ev);
+                    return LRESULT(1);
+                }
+                (rt.callback)(ev);
+                // Swallow Alt+1..4 so Chrome/Antigravity don't also process tab switches
+                if matches!(ev, HotkeyEvent::FocusApp(_)) {
                     return LRESULT(1);
                 }
             }
@@ -147,7 +179,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             let now = Instant::now();
             let allow = rt
                 .last_corner_fire
-                .map(|t| now.duration_since(t) >= Duration::from_millis(750))
+                .map(|t| now.duration_since(t) >= Duration::from_millis(850))
                 .unwrap_or(true);
             if allow {
                 rt.last_corner_fire = Some(now);
@@ -164,6 +196,8 @@ pub fn spawn_global_hooks(callback: impl Fn(HotkeyEvent) + Send + 'static) {
     let _ = HOOK_STATE.set(Mutex::new(HookRuntime {
         callback: Box::new(callback),
         win_tap: WinTapDetector::default(),
+        win_pressed_at: None,
+        palette_key_held: false,
         last_corner_fire: None,
     }));
 
@@ -173,7 +207,8 @@ pub fn spawn_global_hooks(callback: impl Fn(HotkeyEvent) + Send + 'static) {
             let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), None, 0);
             let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0);
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            // Strictly check `> 0` because GetMessageW returns -1 on error (BOOL(-1).as_bool() is true!)
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -209,6 +244,13 @@ mod tests {
         assert_eq!(det.on_key(VK_E_U32, true), None);
         assert_eq!(det.on_key(VK_E_U32, false), None);
         assert_eq!(det.on_key(VK_LWIN_U32, false), None);
+
+        // Simulated Win+L where Secure Desktop swallows Win key-up, then later fresh Win tap
+        assert_eq!(det.on_key(VK_LWIN_U32, true), None);
+        assert_eq!(det.on_key(0x4C, true), None);
+        det.reset_if_stale();
+        assert_eq!(det.on_key(VK_LWIN_U32, true), None);
+        assert_eq!(det.on_key(VK_LWIN_U32, false), Some(HotkeyEvent::ToggleShell));
     }
 
     #[test]

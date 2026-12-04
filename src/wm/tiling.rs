@@ -9,8 +9,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP,
-    IsWindow, IsWindowVisible, SW_MINIMIZE, SW_RESTORE, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
+    IsIconic, IsWindow, IsWindowVisible, SW_MINIMIZE, SW_RESTORE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -40,6 +40,7 @@ pub struct WindowCandidate {
     pub width: i32,
     pub height: i32,
     pub is_tool_window: bool,
+    pub is_minimized: bool,
 }
 
 pub fn compute_layout_rects(
@@ -117,8 +118,8 @@ pub fn compute_layout_rects(
             vec![(
                 AppId::Happ,
                 Rect {
-                    x: screen.x + screen.w - w - gap_px * 2,
-                    y: usable_y + gap_px,
+                    x: screen.x + screen.w - w - gap_px.max(16),
+                    y: usable_y + gap_px.max(16),
                     w,
                     h,
                 },
@@ -137,11 +138,16 @@ pub fn filter_main_window_hwnd(
         .filter(|c| {
             c.visible
                 && !c.is_tool_window
-                && c.width >= 200
-                && c.height >= 120
+                && (c.is_minimized || (c.width >= 200 && c.height >= 120))
                 && c.image_name.to_ascii_lowercase() == target
         })
-        .max_by_key(|c| (c.width as i64) * (c.height as i64))
+        .max_by_key(|c| {
+            if c.is_minimized {
+                1_000_000_i64
+            } else {
+                (c.width as i64) * (c.height as i64)
+            }
+        })
         .map(|c| c.hwnd)
 }
 
@@ -191,8 +197,9 @@ pub fn enumerate_top_windows() -> Vec<WindowCandidate> {
             return BOOL(1);
         }
 
+        let is_minimized = unsafe { IsIconic(hwnd).as_bool() };
         let mut rect = RECT::default();
-        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() && !is_minimized {
             return BOOL(1);
         }
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
@@ -213,6 +220,7 @@ pub fn enumerate_top_windows() -> Vec<WindowCandidate> {
                 width: rect.right - rect.left,
                 height: rect.bottom - rect.top,
                 is_tool_window: is_tool,
+                is_minimized,
             });
         }
         BOOL(1)
@@ -286,7 +294,13 @@ pub fn minimize_app_window(cfg: &VibeConfig, id: AppId) {
 }
 
 pub fn apply_layout(cfg: &VibeConfig, preset: LayoutPreset, screen: Rect) -> io::Result<()> {
-    let slots = compute_layout_rects(preset, screen, 44, 8);
+    let (inset_top, gap) = match preset {
+        LayoutPreset::Focus(_) => (0, 0),
+        LayoutPreset::Split6535(_, _) | LayoutPreset::Split5050(_, _) => (0, 6),
+        LayoutPreset::HappFloat => (12, 12),
+        LayoutPreset::DesktopHome => (0, 0),
+    };
+    let slots = compute_layout_rects(preset, screen, inset_top, gap);
     for (app_id, rect) in slots {
         if let Some(hwnd) = find_app_hwnd(cfg, app_id) {
             snap_hwnd_to_rect(hwnd, rect);
@@ -345,7 +359,6 @@ mod tests {
         assert_eq!(half.len(), 2);
         assert_eq!(half[0].1.w, half[1].1.w);
 
-        // HWND filtering: skip invisible, tiny splash screens, and tool windows
         let candidates = vec![
             WindowCandidate {
                 hwnd: 10,
@@ -355,6 +368,7 @@ mod tests {
                 width: 1200,
                 height: 800,
                 is_tool_window: false,
+                is_minimized: false,
             },
             WindowCandidate {
                 hwnd: 11,
@@ -364,6 +378,7 @@ mod tests {
                 width: 40,
                 height: 40,
                 is_tool_window: false,
+                is_minimized: false,
             },
             WindowCandidate {
                 hwnd: 12,
@@ -373,6 +388,7 @@ mod tests {
                 width: 1400,
                 height: 900,
                 is_tool_window: true,
+                is_minimized: false,
             },
             WindowCandidate {
                 hwnd: 13,
@@ -382,8 +398,24 @@ mod tests {
                 width: 1400,
                 height: 900,
                 is_tool_window: false,
+                is_minimized: false,
             },
         ];
         assert_eq!(filter_main_window_hwnd(&candidates, "chrome.exe"), Some(13));
+    }
+
+    #[test]
+    fn test_minimized_iconic_window_is_not_filtered_out_by_small_rect() {
+        let candidates = vec![WindowCandidate {
+            hwnd: 77,
+            pid: 9,
+            image_name: "chrome.exe".into(),
+            visible: true,
+            width: 160,
+            height: 28,
+            is_tool_window: false,
+            is_minimized: true,
+        }];
+        assert_eq!(filter_main_window_hwnd(&candidates, "chrome.exe"), Some(77));
     }
 }

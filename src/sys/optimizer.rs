@@ -4,9 +4,10 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::mem::size_of;
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -22,13 +23,15 @@ use windows::Win32::System::Services::{
     SERVICE_START, SERVICE_STATUS, SERVICE_STOP, StartServiceW,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
-    PROCESS_SET_QUOTA, PROCESS_TERMINATE, ProcessPowerThrottling, SetProcessInformation,
-    TerminateProcess,
+    CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE, ProcessPowerThrottling,
+    SetProcessInformation, TerminateProcess,
 };
 use windows::core::{PCWSTR, w};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const PROTECTED_IMAGES: &[&str] = &[
     "antigravity.exe",
@@ -75,6 +78,28 @@ const KNOWN_BLOAT_IMAGES: &[&str] = &[
     "copilot.exe",
 ];
 
+pub struct SingleInstanceGuard(HANDLE);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Acquires a system-wide named mutex so two instances of VibeOS never race on `restore_state.json`.
+pub fn acquire_single_instance_mutex() -> Option<SingleInstanceGuard> {
+    unsafe {
+        let handle = CreateMutexW(None, true, w!(r"Global\VibeOS_SingleInstance_Mutex")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoreState {
     pub stopped_services: Vec<String>,
@@ -95,6 +120,42 @@ pub fn is_protected_process(image_name: &str) -> bool {
     PROTECTED_IMAGES.iter().any(|&p| p == lower)
 }
 
+/// Preserves original Windows state when a prior session exited uncleanly so a second
+/// launch can never overwrite `AutoRestartShell = 1` or `explorer_was_running = true` with zeros.
+pub fn merge_existing_unclean_state(
+    existing: Option<RestoreState>,
+    live_explorer_running: bool,
+    live_auto_restart_shell: u32,
+) -> RestoreState {
+    if let Some(prev) = existing
+        && !prev.clean_exit
+    {
+        return RestoreState {
+            stopped_services: prev.stopped_services,
+            suspended_pids: prev.suspended_pids,
+            explorer_was_running: prev.explorer_was_running || live_explorer_running,
+            prev_auto_restart_shell: if prev.prev_auto_restart_shell != 0 {
+                prev.prev_auto_restart_shell
+            } else {
+                1
+            },
+            clean_exit: false,
+        };
+    }
+
+    RestoreState {
+        stopped_services: Vec::new(),
+        suspended_pids: Vec::new(),
+        explorer_was_running: live_explorer_running,
+        prev_auto_restart_shell: if live_auto_restart_shell == 0 {
+            1
+        } else {
+            live_auto_restart_shell
+        },
+        clean_exit: false,
+    }
+}
+
 pub fn save_restore_state(path: &Path, state: &RestoreState) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -103,7 +164,15 @@ pub fn save_restore_state(path: &Path, state: &RestoreState) -> io::Result<()> {
     }
     let json = serde_json::to_string_pretty(state)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    fs::write(path, json)
+
+    // Atomic write: write to temp sibling file then rename
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, &json)?;
+    if fs::rename(&tmp, path).is_err() {
+        fs::write(path, &json)?;
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
 }
 
 pub fn load_restore_state(path: &Path) -> io::Result<RestoreState> {
@@ -328,11 +397,8 @@ pub fn set_process_eco_qos(pid: u32, enable: bool) -> bool {
 
 pub fn trim_single_process(pid: u32) -> bool {
     unsafe {
-        let Ok(handle) = OpenProcess(
-            PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA,
-            false,
-            pid,
-        ) else {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, false, pid)
+        else {
             return false;
         };
         let ok = EmptyWorkingSet(handle).is_ok();
@@ -366,6 +432,49 @@ pub fn trim_working_sets(exclude_pids: &[u32]) -> TrimReport {
     report
 }
 
+/// Starts `C:\Windows\explorer.exe` with medium integrity (non-elevated) via a one-shot
+/// limited scheduled task, falling back to direct spawn if Task Scheduler is unavailable.
+fn spawn_explorer_non_elevated() {
+    let task_name = "VibeOS_RestoreExplorer";
+    let created = Command::new("schtasks")
+        .args([
+            "/Create",
+            "/TN",
+            task_name,
+            "/TR",
+            r"C:\Windows\explorer.exe",
+            "/SC",
+            "ONCE",
+            "/ST",
+            "00:00",
+            "/RL",
+            "LIMITED",
+            "/F",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    if created {
+        let ran = Command::new("schtasks")
+            .args(["/Run", "/TN", task_name])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = Command::new("schtasks")
+            .args(["/Delete", "/TN", task_name, "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        if ran {
+            return;
+        }
+    }
+
+    let _ = Command::new(r"C:\Windows\explorer.exe").spawn();
+}
+
 pub fn enter_vibe_mode(cfg: &VibeConfig, state_path: &Path) -> io::Result<RestoreState> {
     let prev_auto = read_auto_restart_shell();
     let procs = enumerate_processes();
@@ -373,15 +482,10 @@ pub fn enter_vibe_mode(cfg: &VibeConfig, state_path: &Path) -> io::Result<Restor
         .iter()
         .any(|(_, n)| n.eq_ignore_ascii_case("explorer.exe"));
 
-    let mut state = RestoreState {
-        stopped_services: Vec::new(),
-        suspended_pids: Vec::new(),
-        explorer_was_running: explorer_running,
-        prev_auto_restart_shell: prev_auto,
-        clean_exit: false,
-    };
+    let existing = load_restore_state(state_path).ok();
+    let mut state = merge_existing_unclean_state(existing, explorer_running, prev_auto);
 
-    // Persist initial state BEFORE touching Windows!
+    // Persist state atomically BEFORE modifying Windows
     save_restore_state(state_path, &state)?;
 
     // 1. Disable Explorer auto-restart and terminate explorer.exe
@@ -390,13 +494,15 @@ pub fn enter_vibe_mode(cfg: &VibeConfig, state_path: &Path) -> io::Result<Restor
         let _ = terminate_by_name("explorer.exe");
     }
 
-    // 2. Stop non-critical background services
+    // 2. Stop non-critical background services and persist after each stop
     for svc in &cfg.stop_services {
         if stop_service_if_running(svc) {
-            state.stopped_services.push(svc.clone());
+            if !state.stopped_services.contains(svc) {
+                state.stopped_services.push(svc.clone());
+                let _ = save_restore_state(state_path, &state);
+            }
         }
     }
-    save_restore_state(state_path, &state)?;
 
     // 3. Close known UI bloatware processes (never touching protected apps)
     for (pid, name) in enumerate_processes() {
@@ -421,26 +527,26 @@ pub fn enter_vibe_mode(cfg: &VibeConfig, state_path: &Path) -> io::Result<Restor
 }
 
 pub fn restore_windows_from_state(state_path: &Path) -> io::Result<()> {
+    let default_svcs = VibeConfig::default_for_current_machine().stop_services;
     let state = load_restore_state(state_path).unwrap_or(RestoreState {
-        stopped_services: vec![
-            "WSearch".into(),
-            "SysMain".into(),
-            "Spooler".into(),
-            "TabletInputService".into(),
-        ],
+        stopped_services: default_svcs,
         suspended_pids: vec![],
         explorer_was_running: true,
         prev_auto_restart_shell: 1,
         clean_exit: true,
     });
 
-    write_auto_restart_shell(state.prev_auto_restart_shell);
+    let restore_shell_val = if state.prev_auto_restart_shell == 0 {
+        1
+    } else {
+        state.prev_auto_restart_shell
+    };
+    write_auto_restart_shell(restore_shell_val);
 
     for svc in &state.stopped_services {
         start_service_safe(svc);
     }
 
-    // Remove EcoQoS from our four apps if any remained throttled
     for (pid, name) in enumerate_processes() {
         let lower = name.to_ascii_lowercase();
         if matches!(
@@ -455,7 +561,7 @@ pub fn restore_windows_from_state(state_path: &Path) -> io::Result<()> {
         .iter()
         .any(|(_, n)| n.eq_ignore_ascii_case("explorer.exe"));
     if state.explorer_was_running && !explorer_running {
-        let _ = Command::new("explorer.exe").spawn();
+        spawn_explorer_non_elevated();
     }
 
     let mut clean = state;
@@ -557,5 +663,21 @@ mod tests {
         assert!(actions.contains(&"start_explorer".to_string()));
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_merge_preserves_original_state_when_previous_session_did_not_exit_cleanly() {
+        let prev = RestoreState {
+            stopped_services: vec!["WSearch".into()],
+            suspended_pids: vec![],
+            explorer_was_running: true,
+            prev_auto_restart_shell: 1,
+            clean_exit: false,
+        };
+        let merged = merge_existing_unclean_state(Some(prev), false, 0);
+        assert!(merged.explorer_was_running);
+        assert_eq!(merged.prev_auto_restart_shell, 1);
+        assert_eq!(merged.stopped_services, vec!["WSearch".to_string()]);
+        assert!(!merged.clean_exit);
     }
 }

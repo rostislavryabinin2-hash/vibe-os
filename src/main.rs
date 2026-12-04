@@ -10,14 +10,16 @@ use vibe_os::engine::renderer::VibeRenderer;
 use vibe_os::engine::spring::{FrameScheduler, RenderMode};
 use vibe_os::input::hooks::{HotkeyEvent, spawn_global_hooks};
 use vibe_os::sys::optimizer::{
-    enter_vibe_mode, is_elevated, mark_clean_exit, restore_windows_from_state, spawn_watchdog,
-    trim_single_process,
+    acquire_single_instance_mutex, enter_vibe_mode, is_elevated, mark_clean_exit,
+    restore_windows_from_state, spawn_watchdog, trim_single_process,
 };
 use vibe_os::sys::ram_diet::{RamDietTracker, apply_diet_actions};
 use vibe_os::sys::telemetry::{
     SystemSnapshot, TelemetrySampler, set_master_volume, toggle_mute,
 };
-use vibe_os::ui::palette::{PaletteIntent, parse_palette_input, run_micro_terminal_command, search_vibe_files};
+use vibe_os::ui::palette::{
+    PaletteIntent, parse_palette_input, run_micro_terminal_command, search_vibe_files,
+};
 use vibe_os::ui::projects::{
     ProjectEntry, create_vibe_project, next_auto_project_name, scan_vibe_projects,
 };
@@ -40,6 +42,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 enum UserEvent {
     Hotkey(HotkeyEvent),
     Telemetry(SystemSnapshot),
+    PaletteResult(Vec<String>),
 }
 
 fn primary_screen_rect() -> Rect {
@@ -55,7 +58,11 @@ fn relaunch_elevated() -> bool {
         return false;
     };
     let exe_w: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(Some(0)).collect();
-    let args: String = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+    let args: String = std::env::args()
+        .skip(1)
+        .map(|a| format!("\"{}\"", a.replace('"', "\\\"")))
+        .collect::<Vec<_>>()
+        .join(" ");
     let args_w: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
     unsafe {
         let res = ShellExecuteW(
@@ -79,15 +86,15 @@ struct VibeOsApp {
     live_mode: bool,
     windowed: bool,
     state_path: PathBuf,
+    proxy: EventLoopProxy<UserEvent>,
     renderer: Option<VibeRenderer>,
     shell: CleanSpineShell,
     state: CleanOsState,
     projects: Vec<ProjectEntry>,
     diet: RamDietTracker,
     scheduler: FrameScheduler,
-    focused_app: Option<AppId>,
+    active_layout_apps: Vec<AppId>,
     pointer: [f32; 2],
-    pointer_moved: bool,
     dirty: bool,
     trimmed_self_once: bool,
     modifiers: ModifiersState,
@@ -98,22 +105,31 @@ struct VibeOsApp {
 }
 
 impl VibeOsApp {
-    fn new(cfg: VibeConfig, live_mode: bool, windowed: bool, state_path: PathBuf) -> Self {
+    fn new(
+        cfg: VibeConfig,
+        live_mode: bool,
+        windowed: bool,
+        state_path: PathBuf,
+        proxy: EventLoopProxy<UserEvent>,
+        startup_notice: Option<String>,
+    ) -> Self {
         let idle_secs = cfg.idle_diet_secs;
+        let mut state = CleanOsState::initial(live_mode);
+        state.notice = startup_notice;
         let mut app = Self {
             cfg,
             live_mode,
             windowed,
             state_path,
+            proxy,
             renderer: None,
             shell: CleanSpineShell::new(),
-            state: CleanOsState::initial(live_mode),
+            state,
             projects: Vec::new(),
             diet: RamDietTracker::new(idle_secs),
             scheduler: FrameScheduler,
-            focused_app: None,
+            active_layout_apps: Vec::new(),
             pointer: [960.0, 540.0],
-            pointer_moved: false,
             dirty: true,
             trimmed_self_once: false,
             modifiers: ModifiersState::empty(),
@@ -141,7 +157,6 @@ impl VibeOsApp {
 
     fn show_shell_front(&mut self) {
         self.shell_visible = true;
-        self.focused_app = None;
         if let Some(r) = &self.renderer {
             let win = r.window();
             win.set_minimized(false);
@@ -172,29 +187,38 @@ impl VibeOsApp {
 
     fn focus_or_launch_app(&mut self, id: AppId) {
         self.state.selected_app = id;
-        self.focused_app = Some(id);
+        self.active_layout_apps = vec![id];
         let screen = primary_screen_rect();
         let preset = if id == AppId::Happ {
             LayoutPreset::HappFloat
         } else {
             LayoutPreset::Focus(id)
         };
-        self.send_shell_behind();
-        if let Err(e) = apply_layout(&self.cfg, preset, screen) {
-            self.show_shell_front();
-            self.state.notice = Some(format!("Не удалось открыть приложение: {}", e));
-            self.dirty = true;
+        // Apply layout BEFORE minimizing VibeOS so SetForegroundWindow retains foreground rights
+        match apply_layout(&self.cfg, preset, screen) {
+            Ok(()) => self.send_shell_behind(),
+            Err(e) => {
+                self.show_shell_front();
+                self.state.notice = Some(format!("Не удалось открыть приложение: {}", e));
+                self.dirty = true;
+            }
         }
     }
 
     fn apply_split(&mut self, preset: LayoutPreset) {
-        self.focused_app = Some(AppId::Antigravity);
+        self.active_layout_apps = match preset {
+            LayoutPreset::Split6535(a, b) | LayoutPreset::Split5050(a, b) => vec![a, b],
+            LayoutPreset::Focus(a) => vec![a],
+            _ => vec![],
+        };
         let screen = primary_screen_rect();
-        self.send_shell_behind();
-        if let Err(e) = apply_layout(&self.cfg, preset, screen) {
-            self.show_shell_front();
-            self.state.notice = Some(format!("Ошибка сплит-режима: {}", e));
-            self.dirty = true;
+        match apply_layout(&self.cfg, preset, screen) {
+            Ok(()) => self.send_shell_behind(),
+            Err(e) => {
+                self.show_shell_front();
+                self.state.notice = Some(format!("Ошибка сплит-режима: {}", e));
+                self.dirty = true;
+            }
         }
     }
 
@@ -204,16 +228,25 @@ impl VibeOsApp {
             PaletteIntent::Empty => {}
             PaletteIntent::ShellCommand(cmd) => {
                 let cwd = self.cfg.projects_dir();
-                let mut lines = vec![format!("> {}", cmd)];
-                lines.extend(run_micro_terminal_command(&cmd, &cwd));
-                self.state.palette_lines = lines;
+                let proxy = self.proxy.clone();
+                self.state.palette_lines = vec![format!("> {}  (выполняется...)", cmd)];
                 self.state.palette_query.clear();
+                // Always run shell commands off the UI thread so EmergencyExit never freezes!
+                std::thread::Builder::new()
+                    .name("vibe-palette-cmd".into())
+                    .spawn(move || {
+                        let mut lines = vec![format!("> {}", cmd)];
+                        lines.extend(run_micro_terminal_command(&cmd, &cwd));
+                        let _ = proxy.send_event(UserEvent::PaletteResult(lines));
+                    })
+                    .ok();
             }
             PaletteIntent::SearchQuery(q) => {
                 let root = self.cfg.projects_dir();
                 let hits = search_vibe_files(&root, &q, 12);
                 if hits.is_empty() {
-                    self.state.palette_lines = vec![format!("Ничего не найдено на V:\\ по запросу «{}»", q)];
+                    self.state.palette_lines =
+                        vec![format!("Ничего не найдено на V:\\ по запросу «{}»", q)];
                 } else {
                     let mut lines = vec![format!("Найдено на V:\\projects ({}):", hits.len())];
                     lines.extend(hits);
@@ -250,11 +283,14 @@ impl VibeOsApp {
             SpineAction::OpenProject(idx) => {
                 if let Some(proj) = self.projects.get(idx).cloned() {
                     let path_str = proj.path.to_string_lossy().to_string();
-                    self.send_shell_behind();
-                    if let Err(e) = launch_app(&self.cfg, AppId::Antigravity, Some(&path_str)) {
-                        self.show_shell_front();
-                        self.state.notice = Some(format!("Ошибка открытия проекта: {}", e));
-                        self.dirty = true;
+                    self.active_layout_apps = vec![AppId::Antigravity];
+                    match launch_app(&self.cfg, AppId::Antigravity, Some(&path_str)) {
+                        Ok(()) => self.send_shell_behind(),
+                        Err(e) => {
+                            self.show_shell_front();
+                            self.state.notice = Some(format!("Ошибка открытия проекта: {}", e));
+                            self.dirty = true;
+                        }
                     }
                 }
             }
@@ -282,11 +318,9 @@ impl VibeOsApp {
                     self.dirty = true;
                 }
             }
-            SpineAction::SleepPc => {
-                unsafe {
-                    let _ = SetSuspendState(0, 0, 0);
-                }
-            }
+            SpineAction::SleepPc => unsafe {
+                let _ = SetSuspendState(0, 0, 0);
+            },
             SpineAction::RebootPc => {
                 if self.live_mode {
                     let _ = restore_windows_from_state(&self.state_path);
@@ -314,9 +348,24 @@ impl VibeOsApp {
         self.state.happ_connected = snap.happ_active;
         self.state.time_str = snap.time_str;
 
-        // Run EcoQoS RAM diet for idle Chrome & Gemini (> 60s in background)
+        // Combine actual OS foreground app + active split layout apps so visible split panes
+        // and Alt+Tab'd apps are never throttled!
+        let mut active_now = Vec::new();
+        if let Some(fg) = snap.foreground_app {
+            active_now.push(fg);
+        }
+        if !self.shell_visible {
+            for &id in &self.active_layout_apps {
+                if !active_now.contains(&id) {
+                    active_now.push(id);
+                }
+            }
+        }
+
         let elapsed = self.started_at.elapsed().as_secs();
-        let actions = self.diet.evaluate(elapsed, self.focused_app, &snap.app_pids);
+        let actions = self
+            .diet
+            .evaluate_multi(elapsed, &active_now, &snap.app_pids);
         if !actions.is_empty() && self.live_mode {
             apply_diet_actions(&actions);
         }
@@ -371,11 +420,18 @@ impl ApplicationHandler<UserEvent> for VibeOsApp {
                     r.window().request_redraw();
                 }
             }
+            UserEvent::PaletteResult(lines) => {
+                self.state.palette_lines = lines;
+                self.dirty = true;
+                if let Some(r) = &self.renderer {
+                    r.window().request_redraw();
+                }
+            }
             UserEvent::Hotkey(hk) => match hk {
                 HotkeyEvent::EmergencyExit => self.restore_and_exit(event_loop),
                 HotkeyEvent::ToggleShell | HotkeyEvent::HotCornerTopLeft => {
                     if self.shell_visible && hk == HotkeyEvent::ToggleShell {
-                        if let Some(prev) = self.focused_app {
+                        if let Some(&prev) = self.active_layout_apps.first() {
                             self.focus_or_launch_app(prev);
                         } else {
                             self.show_shell_front();
@@ -414,13 +470,12 @@ impl ApplicationHandler<UserEvent> for VibeOsApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = [position.x as f32, position.y as f32];
-                self.pointer_moved = true;
                 if let Some(r) = &self.renderer {
                     r.window().request_redraw();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.shell.hovered == Some(SpineAction::ToggleMute) {
+                if !self.state.palette_open && self.shell.hovered == Some(SpineAction::ToggleMute) {
                     let dy = match delta {
                         MouseScrollDelta::LineDelta(_, y) => y,
                         MouseScrollDelta::PixelDelta(p) => p.y as f32 / 24.0,
@@ -446,6 +501,26 @@ impl ApplicationHandler<UserEvent> for VibeOsApp {
                     .as_ref()
                     .map(|r| r.viewport_size())
                     .unwrap_or([1920.0, 1080.0]);
+
+                if self.state.palette_open {
+                    let pw = 740.0_f32.min(vp[0] - 80.0);
+                    let ph = 400.0;
+                    let px = (vp[0] - pw) * 0.5;
+                    let py = vp[1] * 0.20;
+                    let inside = self.pointer[0] >= px
+                        && self.pointer[0] <= px + pw
+                        && self.pointer[1] >= py
+                        && self.pointer[1] <= py + ph;
+                    if !inside {
+                        self.state.palette_open = false;
+                        self.dirty = true;
+                        if let Some(r) = &self.renderer {
+                            r.window().request_redraw();
+                        }
+                    }
+                    return;
+                }
+
                 if let Some(act) = self.shell.action_at(self.pointer, vp, &self.state) {
                     self.handle_action(act, event_loop);
                     if let Some(r) = &self.renderer {
@@ -490,28 +565,15 @@ impl ApplicationHandler<UserEvent> for VibeOsApp {
                     }
                     PhysicalKey::Code(KeyCode::ArrowDown) => {
                         let next = (self.state.selected_app.index() + 1) % 4;
-                        self.state.selected_app = AppId::from_index(next).unwrap_or(AppId::Antigravity);
+                        self.state.selected_app =
+                            AppId::from_index(next).unwrap_or(AppId::Antigravity);
                         self.dirty = true;
                     }
                     PhysicalKey::Code(KeyCode::ArrowUp) => {
                         let next = (self.state.selected_app.index() + 3) % 4;
-                        self.state.selected_app = AppId::from_index(next).unwrap_or(AppId::Antigravity);
+                        self.state.selected_app =
+                            AppId::from_index(next).unwrap_or(AppId::Antigravity);
                         self.dirty = true;
-                    }
-                    PhysicalKey::Code(KeyCode::Space) if self.modifiers.alt_key() => {
-                        self.handle_action(SpineAction::OpenPalette, event_loop);
-                    }
-                    PhysicalKey::Code(KeyCode::Digit1) if self.modifiers.alt_key() => {
-                        self.focus_or_launch_app(AppId::Antigravity);
-                    }
-                    PhysicalKey::Code(KeyCode::Digit2) if self.modifiers.alt_key() => {
-                        self.focus_or_launch_app(AppId::Gemini);
-                    }
-                    PhysicalKey::Code(KeyCode::Digit3) if self.modifiers.alt_key() => {
-                        self.focus_or_launch_app(AppId::Chrome);
-                    }
-                    PhysicalKey::Code(KeyCode::Digit4) if self.modifiers.alt_key() => {
-                        self.focus_or_launch_app(AppId::Happ);
                     }
                     _ => {}
                 }
@@ -535,13 +597,10 @@ impl ApplicationHandler<UserEvent> for VibeOsApp {
                         let _ = trim_single_process(std::process::id());
                     }
 
-                    let mode = self
-                        .scheduler
-                        .next_mode(animating, self.pointer_moved, self.dirty);
-                    self.pointer_moved = false;
+                    // Current frame already consumed `dirty` and pointer movement;
+                    // only keep polling if spring animations are still in flight.
                     self.dirty = false;
-
-                    match mode {
+                    match self.scheduler.next_mode(animating, false, false) {
                         RenderMode::ActiveAnimation => {
                             event_loop.set_control_flow(ControlFlow::Poll);
                             r.window().request_redraw();
@@ -577,34 +636,57 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let safe_mode = args.iter().any(|a| a == "--safe" || a == "--demo");
     let windowed = args.iter().any(|a| a == "--windowed");
-    let live_mode = !safe_mode;
+    let want_live = !safe_mode;
 
-    // In live OS mode, auto-elevate via UAC so VHDX mount and Windows optimizer work cleanly
-    if live_mode && !is_elevated() {
-        if relaunch_elevated() {
-            return;
-        }
+    if want_live && !is_elevated() && relaunch_elevated() {
+        return;
     }
+
+    // Prevent two instances from racing on restore_state.json or explorer.exe
+    let Some(_instance_guard) = acquire_single_instance_mutex() else {
+        return;
+    };
 
     let state_path = VibeConfig::restore_state_path();
     let default_cfg = VibeConfig::default_for_current_machine();
+    let mut startup_notice: Option<String> = None;
 
     // 1. Mount dynamic 50 GB VHDX disk as V:\ in live mode (if elevated)
-    let cfg = if live_mode && is_elevated() {
-        let _ = ensure_vibe_disk_mounted(&default_cfg);
-        let cfg_path = PathBuf::from(format!(r"{}:\vibe-os\config.toml", default_cfg.drive_letter));
-        VibeConfig::load_or_create(&cfg_path).unwrap_or(default_cfg)
+    let cfg = if want_live && is_elevated() {
+        match ensure_vibe_disk_mounted(&default_cfg) {
+            Ok(_) => {
+                let cfg_path =
+                    PathBuf::from(format!(r"{}:\vibe-os\config.toml", default_cfg.drive_letter));
+                VibeConfig::load_or_create(&cfg_path).unwrap_or(default_cfg)
+            }
+            Err(e) => {
+                startup_notice = Some(format!("Диск V: не смонтирован: {}", e));
+                default_cfg
+            }
+        }
     } else {
         default_cfg
     };
 
-    // 2. Spawn crash-safe watchdog FIRST, then enter aggressive VibeOS mode
-    let _watchdog = if live_mode && is_elevated() {
-        let wd = spawn_watchdog(std::process::id(), &state_path).ok();
-        let _ = enter_vibe_mode(&cfg, &state_path);
-        wd
+    // 2. Spawn crash-safe watchdog FIRST. Never kill explorer.exe if watchdog fails to start!
+    let (live_mode, _watchdog) = if want_live && is_elevated() {
+        match spawn_watchdog(std::process::id(), &state_path) {
+            Ok(wd) => {
+                if let Err(e) = enter_vibe_mode(&cfg, &state_path) {
+                    startup_notice = Some(format!("Оптимизация Windows неполная: {}", e));
+                }
+                (true, Some(wd))
+            }
+            Err(e) => {
+                startup_notice = Some(format!(
+                    "Безопасный режим: watchdog не запустился ({}), Explorer оставлен",
+                    e
+                ));
+                (false, None)
+            }
+        }
     } else {
-        None
+        (false, None)
     };
 
     let event_loop = EventLoop::<UserEvent>::with_user_event()
@@ -612,15 +694,32 @@ fn main() {
         .expect("create event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
 
-    // 3. Global Win-tap / Alt+Space / Alt+1..4 / hot-corner / EmergencyExit hooks
+    // 3. Global hooks (Win-tap, Alt+Space, Alt+1..4, hot corner, EmergencyExit with direct fallback)
     let hook_proxy = event_loop.create_proxy();
+    let emergency_state_path = state_path.clone();
     spawn_global_hooks(move |ev| {
+        if ev == HotkeyEvent::EmergencyExit && live_mode {
+            let p = emergency_state_path.clone();
+            std::thread::spawn(move || {
+                let _ = restore_windows_from_state(&p);
+                let _ = mark_clean_exit(&p);
+                std::process::exit(0);
+            });
+        }
         let _ = hook_proxy.send_event(UserEvent::Hotkey(ev));
     });
 
-    // 4. Native Win32 telemetry thread (1.5s cadence, zero WMI/subprocesses)
-    spawn_telemetry_thread(event_loop.create_proxy());
+    // 4. Native Win32 telemetry thread (1.5s cadence)
+    let main_proxy = event_loop.create_proxy();
+    spawn_telemetry_thread(main_proxy.clone());
 
-    let mut app = VibeOsApp::new(cfg, live_mode && is_elevated(), windowed, state_path);
+    let mut app = VibeOsApp::new(
+        cfg,
+        live_mode,
+        windowed,
+        state_path,
+        main_proxy,
+        startup_notice,
+    );
     let _ = event_loop.run_app(&mut app);
 }

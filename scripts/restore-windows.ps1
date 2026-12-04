@@ -19,6 +19,7 @@ foreach ($sp in $statePaths) {
                 $servicesToStart = $state.stopped_services
             }
             Write-Host "[VibeOS Restore] Loaded restore state from $sp" -ForegroundColor Green
+            break
         } catch {}
     }
 }
