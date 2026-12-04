@@ -1,0 +1,865 @@
+use crate::config::AppId;
+use crate::engine::renderer::{QuadInstance, SceneFrame, TextItem};
+use crate::engine::spring::Spring;
+use crate::ui::prototypes::Hitbox;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpineAction {
+    SelectApp(AppId),
+    LaunchApp(AppId),
+    SplitAgyChrome,
+    SplitAgyGemini,
+    OpenPalette,
+    OpenProject(usize),
+    CreateProject,
+    ToggleMute,
+    SleepPc,
+    RebootPc,
+    ExitToWindows,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpineAppCard {
+    pub id: AppId,
+    pub title: String,
+    pub description: String,
+    pub running: bool,
+    pub eco_diet: bool,
+    pub ram_mb: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CleanOsState {
+    pub live_mode: bool,
+    pub apps: [SpineAppCard; 4],
+    pub selected_app: AppId,
+    pub cpu_pct: f32,
+    pub total_ram_mb: u64,
+    pub windows_bg_ram_mb: u64,
+    pub vibe_os_ram_mb: u64,
+    pub disk_used_gb: f32,
+    pub disk_total_gb: f32,
+    pub disk_mounted: bool,
+    pub volume_pct: u8,
+    pub muted: bool,
+    pub net_online: bool,
+    pub happ_connected: bool,
+    pub lang: String,
+    pub time_str: String,
+    pub projects: Vec<String>,
+    pub notice: Option<String>,
+    pub palette_open: bool,
+    pub palette_query: String,
+    pub palette_lines: Vec<String>,
+}
+
+impl CleanOsState {
+    pub fn initial(live_mode: bool) -> Self {
+        Self {
+            live_mode,
+            apps: [
+                SpineAppCard {
+                    id: AppId::Antigravity,
+                    title: "Antigravity".into(),
+                    description: "Среда разработки с ИИ и агентами".into(),
+                    running: false,
+                    eco_diet: false,
+                    ram_mb: 0,
+                },
+                SpineAppCard {
+                    id: AppId::Gemini,
+                    title: "Gemini".into(),
+                    description: "Настольный ассистент Gemini".into(),
+                    running: false,
+                    eco_diet: false,
+                    ram_mb: 0,
+                },
+                SpineAppCard {
+                    id: AppId::Chrome,
+                    title: "Chrome".into(),
+                    description: "Чистый браузер с профилем на диске V:".into(),
+                    running: false,
+                    eco_diet: false,
+                    ram_mb: 0,
+                },
+                SpineAppCard {
+                    id: AppId::Happ,
+                    title: "Happ".into(),
+                    description: "Прокси-туннель и маршрутизация сети".into(),
+                    running: false,
+                    eco_diet: false,
+                    ram_mb: 0,
+                },
+            ],
+            selected_app: AppId::Antigravity,
+            cpu_pct: 0.0,
+            total_ram_mb: 7915,
+            windows_bg_ram_mb: 1100,
+            vibe_os_ram_mb: 35,
+            disk_used_gb: 0.1,
+            disk_total_gb: 50.0,
+            disk_mounted: false,
+            volume_pct: 60,
+            muted: false,
+            net_online: true,
+            happ_connected: false,
+            lang: "RU".into(),
+            time_str: "00:00".into(),
+            projects: Vec::new(),
+            notice: None,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_lines: vec![
+                "Поиск проектов на V: или команды (git, cargo, npm)".into(),
+            ],
+        }
+    }
+
+    pub fn apps_total_ram_mb(&self) -> u64 {
+        self.apps.iter().map(|a| a.ram_mb).sum()
+    }
+}
+
+pub struct CleanSpineShell {
+    pub hovered: Option<SpineAction>,
+    rail_springs: [Spring; 4],
+    palette_spring: Spring,
+}
+
+impl Default for CleanSpineShell {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CleanSpineShell {
+    const ACCENT_RGB: [f32; 3] = [0.48, 0.90, 0.76];
+    const ACCENT_RGBA: [f32; 4] = [0.48, 0.90, 0.76, 1.0];
+
+    pub fn new() -> Self {
+        Self {
+            hovered: None,
+            rail_springs: [
+                Spring::new(0.6, 300.0, 28.0),
+                Spring::new(0.0, 300.0, 28.0),
+                Spring::new(0.0, 300.0, 28.0),
+                Spring::new(0.0, 300.0, 28.0),
+            ],
+            palette_spring: Spring::new(0.0, 360.0, 30.0),
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        dt: f32,
+        pointer: [f32; 2],
+        viewport: [f32; 2],
+        state: &CleanOsState,
+    ) -> bool {
+        let boxes = self.hitboxes(viewport, state);
+        self.hovered = boxes
+            .iter()
+            .rev()
+            .find(|(hb, _)| hb.contains(pointer[0], pointer[1]))
+            .map(|(_, a)| *a);
+
+        let mut active = false;
+        for (i, sp) in self.rail_springs.iter_mut().enumerate() {
+            let id = AppId::ALL[i];
+            let hovered_this = self.hovered == Some(SpineAction::SelectApp(id));
+            let selected_this = state.selected_app == id;
+            let target = if hovered_this {
+                1.0
+            } else if selected_this {
+                0.6
+            } else {
+                0.0
+            };
+            sp.set_target(target);
+            if sp.step(dt) {
+                active = true;
+            }
+        }
+
+        self.palette_spring
+            .set_target(if state.palette_open { 1.0 } else { 0.0 });
+        if self.palette_spring.step(dt) {
+            active = true;
+        }
+
+        active
+    }
+
+    pub fn action_at(
+        &self,
+        pointer: [f32; 2],
+        viewport: [f32; 2],
+        state: &CleanOsState,
+    ) -> Option<SpineAction> {
+        self.hitboxes(viewport, state)
+            .into_iter()
+            .rev()
+            .find(|(hb, _)| hb.contains(pointer[0], pointer[1]))
+            .map(|(_, a)| a)
+    }
+
+    fn rail_boxes(&self, vp: [f32; 2]) -> [Hitbox; 4] {
+        let base_x = 34.0;
+        let card_w = 278.0;
+        let card_h = 128.0;
+        let gap = 16.0;
+        let total_h = card_h * 4.0 + gap * 3.0;
+        let start_y = ((vp[1] - total_h) * 0.5 + 20.0).max(88.0);
+
+        let mut out = [Hitbox::new(0.0, 0.0, 0.0, 0.0); 4];
+        for i in 0..4 {
+            let slide = self.rail_springs[i].value * 22.0;
+            out[i] = Hitbox::new(
+                base_x + slide,
+                start_y + i as f32 * (card_h + gap),
+                card_w,
+                card_h,
+            );
+        }
+        out
+    }
+
+    pub fn hitboxes(&self, vp: [f32; 2], state: &CleanOsState) -> Vec<(Hitbox, SpineAction)> {
+        let mut list = Vec::new();
+
+        // Top bar interactive controls (right side)
+        let y = 14.0;
+        let h = 28.0;
+        list.push((Hitbox::new(vp[0] - 416.0, y, 88.0, h), SpineAction::ToggleMute));
+        list.push((Hitbox::new(vp[0] - 320.0, y, 66.0, h), SpineAction::SleepPc));
+        list.push((Hitbox::new(vp[0] - 246.0, y, 108.0, h), SpineAction::RebootPc));
+        list.push((
+            Hitbox::new(vp[0] - 130.0, y, 110.0, h),
+            SpineAction::ExitToWindows,
+        ));
+
+        // Left spine apps
+        for (i, hb) in self.rail_boxes(vp).iter().enumerate() {
+            list.push((*hb, SpineAction::SelectApp(AppId::ALL[i])));
+        }
+
+        // Right room primary actions
+        let room_x = 392.0;
+        let room_w = (vp[0] - room_x - 48.0).max(480.0);
+        let btn_y = 330.0;
+        list.push((
+            Hitbox::new(room_x, btn_y, 176.0, 50.0),
+            SpineAction::LaunchApp(state.selected_app),
+        ));
+        list.push((
+            Hitbox::new(room_x + 190.0, btn_y, 224.0, 50.0),
+            SpineAction::SplitAgyChrome,
+        ));
+        list.push((
+            Hitbox::new(room_x + 428.0, btn_y, 224.0, 50.0),
+            SpineAction::SplitAgyGemini,
+        ));
+        list.push((
+            Hitbox::new(room_x + 666.0, btn_y, 194.0, 50.0),
+            SpineAction::OpenPalette,
+        ));
+
+        // Projects grid (up to 4 cards per row, up to 2 rows = 8 projects)
+        let cols = 4usize;
+        let gap = 14.0;
+        let card_w = ((room_w - gap * (cols as f32 - 1.0)) / cols as f32).clamp(160.0, 320.0);
+        let card_h = 104.0;
+        let grid_y = 486.0;
+        for idx in 0..state.projects.len().min(8) {
+            let col = (idx % cols) as f32;
+            let row = (idx / cols) as f32;
+            list.push((
+                Hitbox::new(
+                    room_x + col * (card_w + gap),
+                    grid_y + row * (card_h + gap),
+                    card_w,
+                    card_h,
+                ),
+                SpineAction::OpenProject(idx),
+            ));
+        }
+
+        let rows_used = ((state.projects.len().min(8) + cols - 1) / cols).max(1) as f32;
+        let new_y = grid_y + rows_used * (card_h + gap) + 10.0;
+        list.push((
+            Hitbox::new(room_x, new_y.min(vp[1] - 92.0), 210.0, 44.0),
+            SpineAction::CreateProject,
+        ));
+
+        list
+    }
+
+    pub fn build_scene(
+        &self,
+        vp: [f32; 2],
+        pointer: [f32; 2],
+        state: &CleanOsState,
+    ) -> SceneFrame {
+        let mut quads = Vec::with_capacity(80);
+        let mut texts = Vec::with_capacity(80);
+        let accent = Self::ACCENT_RGBA;
+
+        // 1. Clean Top Bar
+        quads.push(QuadInstance::rounded_box(
+            [14.0, 8.0, vp[0] - 28.0, 40.0],
+            [0.055, 0.064, 0.078, 0.84],
+            [1.0, 1.0, 1.0, 0.07],
+            12.0,
+            1.0,
+            0.0,
+        ));
+
+        // Brand + Time on left
+        texts.push(
+            TextItem::new("VibeOS", 32.0, 18.0, 15.0, [132, 232, 198, 255])
+                .bold()
+                .bounds(90.0, 24.0),
+        );
+        texts.push(
+            TextItem::new(state.time_str.clone(), 114.0, 19.0, 14.0, [232, 240, 248, 245])
+                .mono()
+                .bounds(64.0, 22.0),
+        );
+
+        // Clean resource summary in center
+        let win_gb = state.windows_bg_ram_mb as f32 / 1024.0;
+        let apps_gb = state.apps_total_ram_mb() as f32 / 1024.0;
+        let disk_label = if state.disk_mounted {
+            format!("Диск V: {:.1} / {:.0} ГБ", state.disk_used_gb, state.disk_total_gb)
+        } else {
+            "Диск V: 50 ГБ".to_string()
+        };
+        let summary = format!(
+            "Фон {:.2} ГБ   Приложения {:.2} ГБ   ЦП {:.0}%   {}   {}   {}",
+            win_gb,
+            apps_gb,
+            state.cpu_pct,
+            disk_label,
+            if state.happ_connected { "Happ активен" } else { "Happ выкл" },
+            state.lang,
+        );
+        texts.push(
+            TextItem::new(summary, 206.0, 20.0, 12.5, [176, 192, 208, 235])
+                .bounds((vp[0] - 640.0).max(260.0), 22.0),
+        );
+
+        // Right controls: Volume, Sleep, Reboot, Exit
+        let vol_text = if state.muted {
+            "Без звука".to_string()
+        } else {
+            format!("Звук {}%", state.volume_pct)
+        };
+        self.draw_top_pill(
+            vp[0] - 416.0,
+            88.0,
+            &vol_text,
+            self.hovered == Some(SpineAction::ToggleMute),
+            false,
+            &mut quads,
+            &mut texts,
+        );
+        self.draw_top_pill(
+            vp[0] - 320.0,
+            66.0,
+            "Сон",
+            self.hovered == Some(SpineAction::SleepPc),
+            false,
+            &mut quads,
+            &mut texts,
+        );
+        self.draw_top_pill(
+            vp[0] - 246.0,
+            108.0,
+            "Перезагрузка",
+            self.hovered == Some(SpineAction::RebootPc),
+            false,
+            &mut quads,
+            &mut texts,
+        );
+        self.draw_top_pill(
+            vp[0] - 130.0,
+            110.0,
+            "В Windows",
+            self.hovered == Some(SpineAction::ExitToWindows),
+            true,
+            &mut quads,
+            &mut texts,
+        );
+
+        // 2. Left Vertical Spine Rail
+        quads.push(QuadInstance::rounded_box(
+            [18.0, 72.0, 3.0, vp[1] - 116.0],
+            [accent[0], accent[1], accent[2], 0.30],
+            [0.0; 4],
+            1.5,
+            0.0,
+            0.0,
+        ));
+
+        let rail_boxes = self.rail_boxes(vp);
+        for (i, hb) in rail_boxes.iter().enumerate() {
+            let app = &state.apps[i];
+            let selected = state.selected_app == app.id;
+            let h = self.rail_springs[i].value;
+
+            quads.push(QuadInstance::rounded_box(
+                [hb.x, hb.y, hb.w, hb.h],
+                if selected {
+                    [0.088, 0.118, 0.130, 0.94]
+                } else {
+                    [0.060 + h * 0.025, 0.072 + h * 0.028, 0.088 + h * 0.030, 0.88]
+                },
+                if selected || h > 0.25 {
+                    [accent[0], accent[1], accent[2], 0.78]
+                } else {
+                    [1.0, 1.0, 1.0, 0.09]
+                },
+                16.0,
+                1.1,
+                if selected { 10.0 } else { 0.0 },
+            ));
+
+            // Quiet status dot
+            let dot_col = if app.eco_diet {
+                [0.98, 0.74, 0.36, 1.0]
+            } else if app.running {
+                accent
+            } else {
+                [0.42, 0.48, 0.56, 0.55]
+            };
+            quads.push(QuadInstance::rounded_box(
+                [hb.x + 20.0, hb.y + 24.0, 9.0, 9.0],
+                dot_col,
+                dot_col,
+                4.5,
+                0.0,
+                if app.running { 5.0 } else { 0.0 },
+            ));
+
+            texts.push(
+                TextItem::new(
+                    app.title.clone(),
+                    hb.x + 38.0,
+                    hb.y + 18.0,
+                    21.0,
+                    [242, 248, 252, 255],
+                )
+                .bold()
+                .bounds(hb.w - 52.0, 28.0),
+            );
+
+            let status_line = if app.running {
+                if app.eco_diet {
+                    format!("{} МБ · Эконом-режим", app.ram_mb)
+                } else {
+                    format!("{} МБ · Запущено", app.ram_mb)
+                }
+            } else {
+                "Готово к запуску".to_string()
+            };
+            texts.push(
+                TextItem::new(status_line, hb.x + 38.0, hb.y + 56.0, 13.0, [158, 178, 192, 230])
+                    .bounds(hb.w - 52.0, 22.0),
+            );
+
+            texts.push(
+                TextItem::new(
+                    format!("Alt+{}", i + 1),
+                    hb.x + 38.0,
+                    hb.y + 88.0,
+                    11.5,
+                    [122, 218, 186, 190],
+                )
+                .mono()
+                .bounds(100.0, 18.0),
+            );
+        }
+
+        // 3. Clean Editorial Right Room
+        let room_x = 392.0;
+        let room_w = (vp[0] - room_x - 48.0).max(480.0);
+        let active_app = &state.apps[state.selected_app.index()];
+
+        texts.push(
+            TextItem::new(
+                active_app.title.clone(),
+                room_x,
+                122.0,
+                62.0,
+                [244, 249, 252, 255],
+            )
+            .bold()
+            .bounds(room_w, 78.0),
+        );
+        texts.push(
+            TextItem::new(
+                active_app.description.clone(),
+                room_x,
+                206.0,
+                18.0,
+                [172, 190, 204, 240],
+            )
+            .bounds(room_w, 30.0),
+        );
+
+        let app_meta = if active_app.running {
+            format!(
+                "Активно · {} МБ ОЗУ{}",
+                active_app.ram_mb,
+                if active_app.eco_diet {
+                    " · В фоновой экономии"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            "Не запущено — нажмите «Открыть» или двойной клик по карточке".to_string()
+        };
+        texts.push(
+            TextItem::new(app_meta, room_x, 248.0, 14.0, [130, 224, 194, 225])
+                .bounds(room_w, 24.0),
+        );
+
+        // Action Buttons Row
+        let btn_y = 330.0;
+        let launch_hov = self.hovered == Some(SpineAction::LaunchApp(state.selected_app));
+        quads.push(QuadInstance::rounded_box(
+            [room_x, btn_y, 176.0, 50.0],
+            if launch_hov {
+                [accent[0], accent[1], accent[2], 0.96]
+            } else {
+                [accent[0], accent[1], accent[2], 0.84]
+            },
+            accent,
+            13.0,
+            1.0,
+            if launch_hov { 12.0 } else { 0.0 },
+        ));
+        texts.push(
+            TextItem::new("Открыть", room_x + 48.0, btn_y + 15.0, 15.0, [12, 20, 22, 255])
+                .bold()
+                .bounds(110.0, 24.0),
+        );
+
+        let secondary_buttons = [
+            (room_x + 190.0, 224.0, "Antigravity + Chrome", SpineAction::SplitAgyChrome),
+            (room_x + 428.0, 224.0, "Antigravity + Gemini", SpineAction::SplitAgyGemini),
+            (room_x + 666.0, 194.0, "Команды  Alt+Space", SpineAction::OpenPalette),
+        ];
+        for (bx, bw, label, act) in secondary_buttons {
+            let hov = self.hovered == Some(act);
+            quads.push(QuadInstance::rounded_box(
+                [bx, btn_y, bw, 50.0],
+                if hov {
+                    [accent[0], accent[1], accent[2], 0.20]
+                } else {
+                    [0.075, 0.090, 0.108, 0.90]
+                },
+                if hov { accent } else { [1.0, 1.0, 1.0, 0.12] },
+                13.0,
+                1.0,
+                0.0,
+            ));
+            texts.push(
+                TextItem::new(label, bx + 20.0, btn_y + 16.0, 14.0, [232, 242, 248, 245])
+                    .bounds(bw - 34.0, 22.0),
+            );
+        }
+
+        // Projects Section on V:\
+        texts.push(
+            TextItem::new(
+                format!(
+                    "Проекты на диске V:   ({:.1} из {:.0} ГБ)",
+                    state.disk_used_gb, state.disk_total_gb
+                ),
+                room_x,
+                442.0,
+                15.0,
+                [198, 214, 226, 235],
+            )
+            .bold()
+            .bounds(480.0, 24.0),
+        );
+
+        let cols = 4usize;
+        let gap = 14.0;
+        let card_w = ((room_w - gap * (cols as f32 - 1.0)) / cols as f32).clamp(160.0, 320.0);
+        let card_h = 104.0;
+        let grid_y = 486.0;
+
+        if state.projects.is_empty() {
+            quads.push(QuadInstance::rounded_box(
+                [room_x, grid_y, room_w.min(540.0), card_h],
+                [0.062, 0.074, 0.090, 0.80],
+                [1.0, 1.0, 1.0, 0.08],
+                14.0,
+                1.0,
+                0.0,
+            ));
+            texts.push(
+                TextItem::new(
+                    "На диске V:\\projects пока пусто — создайте первый проект ниже",
+                    room_x + 20.0,
+                    grid_y + 40.0,
+                    14.0,
+                    [154, 172, 188, 225],
+                )
+                .bounds(500.0, 24.0),
+            );
+        } else {
+            for (idx, proj) in state.projects.iter().take(8).enumerate() {
+                let col = (idx % cols) as f32;
+                let row = (idx / cols) as f32;
+                let cx = room_x + col * (card_w + gap);
+                let cy = grid_y + row * (card_h + gap);
+                let hov = self.hovered == Some(SpineAction::OpenProject(idx));
+
+                quads.push(QuadInstance::rounded_box(
+                    [cx, cy, card_w, card_h],
+                    if hov {
+                        [0.090, 0.128, 0.138, 0.95]
+                    } else {
+                        [0.064, 0.076, 0.092, 0.88]
+                    },
+                    if hov { accent } else { [1.0, 1.0, 1.0, 0.09] },
+                    14.0,
+                    1.0,
+                    0.0,
+                ));
+                texts.push(
+                    TextItem::new(proj.clone(), cx + 18.0, cy + 24.0, 17.5, [240, 246, 252, 255])
+                        .bold()
+                        .bounds(card_w - 32.0, 26.0),
+                );
+                texts.push(
+                    TextItem::new(
+                        "Открыть в Antigravity",
+                        cx + 18.0,
+                        cy + 62.0,
+                        12.0,
+                        [134, 214, 188, 210],
+                    )
+                    .bounds(card_w - 32.0, 20.0),
+                );
+            }
+        }
+
+        let rows_used = ((state.projects.len().min(8) + cols - 1) / cols).max(1) as f32;
+        let new_y = (grid_y + rows_used * (card_h + gap) + 10.0).min(vp[1] - 92.0);
+        let new_hov = self.hovered == Some(SpineAction::CreateProject);
+        quads.push(QuadInstance::rounded_box(
+            [room_x, new_y, 210.0, 44.0],
+            if new_hov {
+                [accent[0], accent[1], accent[2], 0.24]
+            } else {
+                [accent[0], accent[1], accent[2], 0.12]
+            },
+            [accent[0], accent[1], accent[2], 0.65],
+            11.0,
+            1.0,
+            0.0,
+        ));
+        texts.push(
+            TextItem::new("+ Новый проект", room_x + 34.0, new_y + 13.0, 14.0, [232, 248, 242, 255])
+                .bold()
+                .bounds(160.0, 22.0),
+        );
+
+        // Subtle footer hint / notice
+        let footer_msg = state.notice.as_deref().unwrap_or(
+            "Win или верхний левый угол — вернуть VibeOS   ·   Ctrl+Alt+Shift+Backspace — аварийный выход в Windows",
+        );
+        texts.push(
+            TextItem::new(footer_msg, room_x, vp[1] - 34.0, 12.0, [130, 148, 166, 205])
+                .bounds(room_w, 20.0),
+        );
+
+        // 4. Command Palette / Micro-terminal overlay
+        if self.palette_spring.value > 0.02 {
+            self.draw_palette(vp, state, accent, &mut quads, &mut texts);
+        }
+
+        SceneFrame {
+            backdrop_style: 2, // Kinetic Spine architectural slate backdrop
+            accent_rgb: Self::ACCENT_RGB,
+            pointer_norm: [
+                (pointer[0] / vp[0].max(1.0)).clamp(0.0, 1.0),
+                (pointer[1] / vp[1].max(1.0)).clamp(0.0, 1.0),
+            ],
+            pulse_phase: 1.0,
+            quads,
+            texts,
+        }
+    }
+
+    fn draw_top_pill(
+        &self,
+        x: f32,
+        w: f32,
+        label: &str,
+        hovered: bool,
+        danger: bool,
+        quads: &mut Vec<QuadInstance>,
+        texts: &mut Vec<TextItem>,
+    ) {
+        let fill = if danger {
+            if hovered {
+                [0.85, 0.26, 0.28, 0.34]
+            } else {
+                [0.85, 0.26, 0.28, 0.15]
+            }
+        } else if hovered {
+            [1.0, 1.0, 1.0, 0.10]
+        } else {
+            [1.0, 1.0, 1.0, 0.04]
+        };
+        let border = if danger {
+            [0.95, 0.38, 0.40, 0.55]
+        } else {
+            [1.0, 1.0, 1.0, 0.10]
+        };
+        quads.push(QuadInstance::rounded_box(
+            [x, 14.0, w, 28.0],
+            fill,
+            border,
+            8.0,
+            1.0,
+            0.0,
+        ));
+        texts.push(
+            TextItem::new(
+                label,
+                x + 12.0,
+                20.0,
+                12.0,
+                if danger {
+                    [255, 218, 218, 250]
+                } else {
+                    [218, 228, 238, 240]
+                },
+            )
+            .bounds(w - 18.0, 20.0),
+        );
+    }
+
+    fn draw_palette(
+        &self,
+        vp: [f32; 2],
+        state: &CleanOsState,
+        accent: [f32; 4],
+        quads: &mut Vec<QuadInstance>,
+        texts: &mut Vec<TextItem>,
+    ) {
+        let p = self.palette_spring.value;
+        quads.push(QuadInstance::rounded_box(
+            [0.0, 0.0, vp[0], vp[1]],
+            [0.01, 0.014, 0.018, 0.62 * p],
+            [0.0; 4],
+            0.0,
+            0.0,
+            0.0,
+        ));
+
+        let pw = 740.0_f32.min(vp[0] - 80.0);
+        let ph = 400.0;
+        let px = (vp[0] - pw) * 0.5;
+        let py = (vp[1] * 0.20) - (1.0 - p) * 20.0;
+
+        quads.push(QuadInstance::rounded_box(
+            [px, py, pw, ph],
+            [0.062, 0.074, 0.092, 0.97 * p],
+            [accent[0], accent[1], accent[2], 0.65 * p],
+            16.0,
+            1.2,
+            20.0,
+        ));
+
+        quads.push(QuadInstance::rounded_box(
+            [px + 18.0, py + 18.0, pw - 36.0, 48.0],
+            [0.036, 0.044, 0.056, 0.96 * p],
+            [1.0, 1.0, 1.0, 0.12 * p],
+            10.0,
+            1.0,
+            0.0,
+        ));
+
+        let prompt = if state.palette_query.is_empty() {
+            "Введите команду (git status, cargo check) или имя файла на V:".to_string()
+        } else {
+            format!("{}_", state.palette_query)
+        };
+        texts.push(
+            TextItem::new(
+                prompt,
+                px + 34.0,
+                py + 32.0,
+                15.0,
+                if state.palette_query.is_empty() {
+                    [134, 152, 168, (220.0 * p) as u8]
+                } else {
+                    [242, 248, 252, (255.0 * p) as u8]
+                },
+            )
+            .mono()
+            .bounds(pw - 68.0, 26.0),
+        );
+
+        for (i, line) in state.palette_lines.iter().take(13).enumerate() {
+            texts.push(
+                TextItem::new(
+                    line.clone(),
+                    px + 26.0,
+                    py + 82.0 + i as f32 * 22.0,
+                    13.0,
+                    [194, 214, 228, (240.0 * p) as u8],
+                )
+                .mono()
+                .bounds(pw - 52.0, 22.0),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_clean_spine_has_no_slash_jargon_and_valid_hitboxes() {
+        let vp = [1920.0_f32, 1080.0_f32];
+        let shell = CleanSpineShell::new();
+        let mut state = CleanOsState::initial(true);
+        state.projects = vec!["vibe-os".into(), "site".into()];
+
+        let boxes = shell.hitboxes(vp, &state);
+        let mut app_boxes = Vec::new();
+        for (hb, act) in &boxes {
+            assert!(hb.x >= 0.0 && hb.y >= 0.0);
+            assert!(hb.x + hb.w <= vp[0] && hb.y + hb.h <= vp[1]);
+            if let SpineAction::SelectApp(id) = act {
+                app_boxes.push((*id, *hb));
+            }
+        }
+        assert_eq!(app_boxes.len(), 4);
+
+        let scene = shell.build_scene(vp, [960.0, 540.0], &state);
+        for t in &scene.texts {
+            assert!(
+                !t.text.contains("//"),
+                "clean UI must not contain decorative slashes: {}",
+                t.text
+            );
+            assert!(
+                !t.text.contains("LAYER 0"),
+                "clean UI must not contain tech jargon: {}",
+                t.text
+            );
+        }
+    }
+}
