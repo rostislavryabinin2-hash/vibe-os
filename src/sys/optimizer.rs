@@ -35,8 +35,17 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const PROTECTED_IMAGES: &[&str] = &[
     "antigravity.exe",
+    "cursor.exe",
+    "windsurf.exe",
+    "code.exe",
+    "zed.exe",
+    "claude.exe",
+    "codex.exe",
     "gemini.exe",
     "geminiapplauncher.exe",
+    "chatgpt.exe",
+    "lm studio.exe",
+    "cherry studio.exe",
     "chrome.exe",
     "happ.exe",
     "happd.exe",

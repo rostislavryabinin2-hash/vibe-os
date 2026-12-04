@@ -46,6 +46,8 @@ impl AppId {
 pub struct AppSpec {
     pub id: AppId,
     pub label: String,
+    #[serde(default)]
+    pub variant_key: String,
     pub exe_path: PathBuf,
     pub args: Vec<String>,
     pub protected: bool,
@@ -77,6 +79,7 @@ impl VibeConfig {
                 AppSpec {
                     id: AppId::Antigravity,
                     label: "Antigravity".to_string(),
+                    variant_key: "antigravity".to_string(),
                     exe_path: PathBuf::from(format!(
                         r"{}\Programs\antigravity\Antigravity.exe",
                         local_app_data
@@ -87,6 +90,7 @@ impl VibeConfig {
                 AppSpec {
                     id: AppId::Gemini,
                     label: "Gemini".to_string(),
+                    variant_key: "gemini".to_string(),
                     exe_path: PathBuf::from(format!(
                         r"{}\Google\Gemini\Gemini.exe",
                         local_app_data
@@ -97,6 +101,7 @@ impl VibeConfig {
                 AppSpec {
                     id: AppId::Chrome,
                     label: "Chrome".to_string(),
+                    variant_key: "chrome".to_string(),
                     exe_path: PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
                     args: vec![
                         "--user-data-dir=V:\\chrome-profile".to_string(),
@@ -108,6 +113,7 @@ impl VibeConfig {
                 AppSpec {
                     id: AppId::Happ,
                     label: "Happ".to_string(),
+                    variant_key: "happ".to_string(),
                     exe_path: PathBuf::from(r"C:\Program Files\FlyFrogLLC\Happ\Happ.exe"),
                     args: vec![],
                     protected: true,
@@ -127,6 +133,21 @@ impl VibeConfig {
 
     pub fn app(&self, id: AppId) -> Option<&AppSpec> {
         self.apps.iter().find(|a| a.id == id)
+    }
+
+    pub fn app_mut(&mut self, id: AppId) -> Option<&mut AppSpec> {
+        self.apps.iter_mut().find(|a| a.id == id)
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let encoded = toml::to_string_pretty(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        fs::write(path, encoded)
     }
 
     pub fn projects_dir(&self) -> PathBuf {

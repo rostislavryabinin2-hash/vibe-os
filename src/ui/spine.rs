@@ -1,12 +1,15 @@
 use crate::config::AppId;
 use crate::engine::renderer::{QuadInstance, SceneFrame, TextItem};
 use crate::engine::spring::Spring;
-use crate::sys::installer::{InstallState, install_source_for};
+use crate::sys::installer::{
+    InstallState, default_variant_for_slot, variant_by_key, variants_for_slot,
+};
 use crate::ui::prototypes::Hitbox;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpineAction {
     SelectApp(AppId),
+    SelectVariant(AppId, usize),
     LaunchApp(AppId),
     InstallApp(AppId),
     SplitAgyChrome,
@@ -21,14 +24,59 @@ pub enum SpineAction {
 }
 
 #[derive(Debug, Clone)]
+pub struct VariantPill {
+    pub key: String,
+    pub title: String,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct SpineAppCard {
     pub id: AppId,
+    pub variant_key: String,
     pub title: String,
     pub description: String,
+    pub official_host: String,
     pub install_state: InstallState,
+    pub variants: Vec<VariantPill>,
     pub running: bool,
     pub eco_diet: bool,
     pub ram_mb: u64,
+}
+
+impl SpineAppCard {
+    fn from_slot(slot: AppId) -> Self {
+        let def = default_variant_for_slot(slot);
+        let variants = variants_for_slot(slot)
+            .iter()
+            .map(|v| VariantPill {
+                key: v.key.to_string(),
+                title: v.title.to_string(),
+                installed: false,
+            })
+            .collect();
+        Self {
+            id: slot,
+            variant_key: def.key.to_string(),
+            title: def.title.to_string(),
+            description: def.description.to_string(),
+            official_host: def.official_host.to_string(),
+            install_state: InstallState::Installed,
+            variants,
+            running: false,
+            eco_diet: false,
+            ram_mb: 0,
+        }
+    }
+
+    pub fn apply_variant(&mut self, key: &str) {
+        if let Some(v) = variant_by_key(key) {
+            self.variant_key = v.key.to_string();
+            self.title = v.title.to_string();
+            self.description = v.description.to_string();
+            self.official_host = v.official_host.to_string();
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -61,42 +109,10 @@ impl CleanOsState {
         Self {
             live_mode,
             apps: [
-                SpineAppCard {
-                    id: AppId::Antigravity,
-                    title: "Antigravity".into(),
-                    description: "Среда разработки с ИИ и агентами".into(),
-                    install_state: InstallState::Installed,
-                    running: false,
-                    eco_diet: false,
-                    ram_mb: 0,
-                },
-                SpineAppCard {
-                    id: AppId::Gemini,
-                    title: "Gemini".into(),
-                    description: "Настольный ассистент Gemini".into(),
-                    install_state: InstallState::Installed,
-                    running: false,
-                    eco_diet: false,
-                    ram_mb: 0,
-                },
-                SpineAppCard {
-                    id: AppId::Chrome,
-                    title: "Chrome".into(),
-                    description: "Чистый браузер с профилем на диске V:".into(),
-                    install_state: InstallState::Installed,
-                    running: false,
-                    eco_diet: false,
-                    ram_mb: 0,
-                },
-                SpineAppCard {
-                    id: AppId::Happ,
-                    title: "Happ".into(),
-                    description: "Прокси-туннель и маршрутизация сети".into(),
-                    install_state: InstallState::Installed,
-                    running: false,
-                    eco_diet: false,
-                    ram_mb: 0,
-                },
+                SpineAppCard::from_slot(AppId::Antigravity),
+                SpineAppCard::from_slot(AppId::Gemini),
+                SpineAppCard::from_slot(AppId::Chrome),
+                SpineAppCard::from_slot(AppId::Happ),
             ],
             selected_app: AppId::Antigravity,
             cpu_pct: 0.0,
@@ -116,9 +132,7 @@ impl CleanOsState {
             notice: None,
             palette_open: false,
             palette_query: String::new(),
-            palette_lines: vec![
-                "Поиск проектов на V: или команды (git, cargo, npm)".into(),
-            ],
+            palette_lines: vec!["Поиск проектов на V: или команды (git, cargo, npm)".into()],
         }
     }
 
@@ -221,12 +235,7 @@ impl CleanSpineShell {
 
         let mut out = [Hitbox::new(0.0, 0.0, 0.0, 0.0); 4];
         for i in 0..4 {
-            out[i] = Hitbox::new(
-                base_x,
-                start_y + i as f32 * (card_h + gap),
-                card_w,
-                card_h,
-            );
+            out[i] = Hitbox::new(base_x, start_y + i as f32 * (card_h + gap), card_w, card_h);
         }
         out
     }
@@ -253,15 +262,27 @@ impl CleanSpineShell {
         out
     }
 
+    fn variant_pill_boxes(room_x: f32, room_w: f32, count: usize) -> Vec<Hitbox> {
+        if count <= 1 {
+            return Vec::new();
+        }
+        let gap = 10.0;
+        let max_w = ((room_w - gap * (count as f32 - 1.0)) / count as f32).clamp(112.0, 152.0);
+        let y = 256.0;
+        let h = 36.0;
+        (0..count)
+            .map(|i| Hitbox::new(room_x + i as f32 * (max_w + gap), y, max_w, h))
+            .collect()
+    }
+
     pub fn hitboxes(&self, vp: [f32; 2], state: &CleanOsState) -> Vec<(Hitbox, SpineAction)> {
-        // When command palette overlay is open, block all underlying background buttons
         if state.palette_open {
             return Vec::new();
         }
 
         let mut list = Vec::new();
 
-        // Top bar interactive controls (right side)
+        // Top bar controls
         let y = 14.0;
         let h = 28.0;
         list.push((Hitbox::new(vp[0] - 416.0, y, 88.0, h), SpineAction::ToggleMute));
@@ -272,16 +293,26 @@ impl CleanSpineShell {
             SpineAction::ExitToWindows,
         ));
 
-        // Left spine apps (static hitboxes to avoid hover oscillation)
+        // Left spine apps
         for (i, hb) in Self::rail_hitboxes(vp).iter().enumerate() {
             list.push((*hb, SpineAction::SelectApp(AppId::ALL[i])));
         }
 
-        // Right room primary actions
         let room_x = 392.0;
         let room_w = (vp[0] - room_x - 48.0).max(480.0);
-        let btn_y = 330.0;
         let selected_card = &state.apps[state.selected_app.index()];
+
+        // Variant switcher pills (for IDE slot & AI Assistant slot)
+        for (idx, hb) in
+            Self::variant_pill_boxes(room_x, room_w, selected_card.variants.len())
+                .into_iter()
+                .enumerate()
+        {
+            list.push((hb, SpineAction::SelectVariant(state.selected_app, idx)));
+        }
+
+        // Primary & split action buttons
+        let btn_y = 316.0;
         let primary_action = match selected_card.install_state {
             InstallState::Installed => SpineAction::LaunchApp(state.selected_app),
             InstallState::NotInstalled | InstallState::Failed(_) | InstallState::Installing => {
@@ -307,12 +338,12 @@ impl CleanSpineShell {
             SpineAction::OpenPalette,
         ));
 
-        // Projects grid (up to 4 cards per row, up to 2 rows = 8 projects)
+        // Projects grid
         let cols = 4usize;
         let gap = 14.0;
         let card_w = ((room_w - gap * (cols as f32 - 1.0)) / cols as f32).clamp(160.0, 320.0);
         let card_h = 104.0;
-        let grid_y = 486.0;
+        let grid_y = 468.0;
         for idx in 0..state.projects.len().min(8) {
             let col = (idx % cols) as f32;
             let row = (idx / cols) as f32;
@@ -343,8 +374,8 @@ impl CleanSpineShell {
         pointer: [f32; 2],
         state: &CleanOsState,
     ) -> SceneFrame {
-        let mut quads = Vec::with_capacity(80);
-        let mut texts = Vec::with_capacity(80);
+        let mut quads = Vec::with_capacity(96);
+        let mut texts = Vec::with_capacity(96);
         let accent = Self::ACCENT_RGBA;
 
         // 1. Clean Top Bar
@@ -357,7 +388,6 @@ impl CleanSpineShell {
             0.0,
         ));
 
-        // Brand + Time on left
         texts.push(
             TextItem::new("VibeOS", 32.0, 18.0, 15.0, [132, 232, 198, 255])
                 .bold()
@@ -369,11 +399,13 @@ impl CleanSpineShell {
                 .bounds(64.0, 22.0),
         );
 
-        // Clean resource summary in center
         let win_gb = state.windows_bg_ram_mb as f32 / 1024.0;
         let apps_gb = state.apps_total_ram_mb() as f32 / 1024.0;
         let disk_label = if state.disk_mounted {
-            format!("Диск V: {:.1} / {:.0} ГБ", state.disk_used_gb, state.disk_total_gb)
+            format!(
+                "Диск V: {:.1} / {:.0} ГБ",
+                state.disk_used_gb, state.disk_total_gb
+            )
         } else {
             "Диск V: 50 ГБ".to_string()
         };
@@ -383,7 +415,11 @@ impl CleanSpineShell {
             apps_gb,
             state.cpu_pct,
             disk_label,
-            if state.happ_connected { "Happ активен" } else { "Happ выкл" },
+            if state.happ_connected {
+                "Happ активен"
+            } else {
+                "Happ выкл"
+            },
             state.lang,
         );
         texts.push(
@@ -391,7 +427,6 @@ impl CleanSpineShell {
                 .bounds((vp[0] - 640.0).max(260.0), 22.0),
         );
 
-        // Right controls: Volume, Sleep, Reboot, Exit
         let vol_text = if state.muted {
             "Без звука".to_string()
         } else {
@@ -467,7 +502,6 @@ impl CleanSpineShell {
                 if selected { 10.0 } else { 0.0 },
             ));
 
-            // Quiet status dot
             let dot_col = match app.install_state {
                 InstallState::NotInstalled | InstallState::Failed(_) => [0.42, 0.76, 1.0, 0.95],
                 InstallState::Installing => [0.98, 0.80, 0.36, 1.0],
@@ -487,7 +521,12 @@ impl CleanSpineShell {
                 dot_col,
                 4.5,
                 0.0,
-                if app.running || matches!(app.install_state, InstallState::NotInstalled | InstallState::Installing) {
+                if app.running
+                    || matches!(
+                        app.install_state,
+                        InstallState::NotInstalled | InstallState::Installing
+                    )
+                {
                     5.0
                 } else {
                     0.0
@@ -528,22 +567,20 @@ impl CleanSpineShell {
             );
 
             let footer_tag = match app.install_state {
-                InstallState::NotInstalled | InstallState::Failed(_) => {
-                    install_source_for(app.id).official_host.to_string()
-                }
+                InstallState::NotInstalled | InstallState::Failed(_) => app.official_host.clone(),
                 InstallState::Installing => "Официальный пакет".to_string(),
-                InstallState::Installed => format!("Alt+{}", i + 1),
+                InstallState::Installed => {
+                    if app.variants.len() > 1 {
+                        format!("Alt+{} · {} вариантов", i + 1, app.variants.len())
+                    } else {
+                        format!("Alt+{}", i + 1)
+                    }
+                }
             };
             texts.push(
-                TextItem::new(
-                    footer_tag,
-                    hb.x + 38.0,
-                    hb.y + 88.0,
-                    11.5,
-                    [122, 218, 186, 190],
-                )
-                .mono()
-                .bounds(hb.w - 52.0, 18.0),
+                TextItem::new(footer_tag, hb.x + 38.0, hb.y + 88.0, 11.5, [122, 218, 186, 190])
+                    .mono()
+                    .bounds(hb.w - 52.0, 18.0),
             );
         }
 
@@ -551,34 +588,35 @@ impl CleanSpineShell {
         let room_x = 392.0;
         let room_w = (vp[0] - room_x - 48.0).max(480.0);
         let active_app = &state.apps[state.selected_app.index()];
+        let ide_title = &state.apps[AppId::Antigravity.index()].title;
+        let ai_title = &state.apps[AppId::Gemini.index()].title;
 
         texts.push(
             TextItem::new(
                 active_app.title.clone(),
                 room_x,
-                122.0,
-                62.0,
+                104.0,
+                56.0,
                 [244, 249, 252, 255],
             )
             .bold()
-            .bounds(room_w, 78.0),
+            .bounds(room_w, 72.0),
         );
         texts.push(
             TextItem::new(
                 active_app.description.clone(),
                 room_x,
-                206.0,
-                18.0,
+                178.0,
+                17.0,
                 [172, 190, 204, 240],
             )
-            .bounds(room_w, 30.0),
+            .bounds(room_w, 28.0),
         );
 
-        let src = install_source_for(active_app.id);
         let app_meta = match &active_app.install_state {
             InstallState::NotInstalled => format!(
                 "Не установлено на этом ПК · Официальный источник: {}",
-                src.official_host
+                active_app.official_host
             ),
             InstallState::Installing => format!(
                 "Скачиваем и устанавливаем {} с официального источника...",
@@ -597,43 +635,105 @@ impl CleanSpineShell {
                         }
                     )
                 } else {
-                    "Установлено — нажмите «Открыть» или двойной клик по карточке".to_string()
+                    "Установлено — нажмите «Открыть» или выберите другой инструмент ниже"
+                        .to_string()
                 }
             }
         };
         texts.push(
-            TextItem::new(app_meta, room_x, 248.0, 14.0, [130, 224, 194, 225])
-                .bounds(room_w, 24.0),
+            TextItem::new(app_meta, room_x, 212.0, 13.5, [130, 224, 194, 225])
+                .bounds(room_w, 22.0),
         );
 
+        // Alternative AI / IDE Switcher Pills (for Slot 1 and Slot 2)
+        if active_app.variants.len() > 1 {
+            let pill_boxes = Self::variant_pill_boxes(room_x, room_w, active_app.variants.len());
+            for (idx, (pill, hb)) in active_app.variants.iter().zip(pill_boxes.iter()).enumerate() {
+                let is_current = pill.key == active_app.variant_key;
+                let is_hovered =
+                    self.hovered == Some(SpineAction::SelectVariant(state.selected_app, idx));
+                quads.push(QuadInstance::rounded_box(
+                    [hb.x, hb.y, hb.w, hb.h],
+                    if is_current {
+                        [accent[0], accent[1], accent[2], 0.18]
+                    } else if is_hovered {
+                        [1.0, 1.0, 1.0, 0.08]
+                    } else {
+                        [0.065, 0.078, 0.095, 0.85]
+                    },
+                    if is_current {
+                        accent
+                    } else if is_hovered {
+                        [1.0, 1.0, 1.0, 0.24]
+                    } else {
+                        [1.0, 1.0, 1.0, 0.09]
+                    },
+                    10.0,
+                    1.0,
+                    0.0,
+                ));
+
+                // Status dot: mint = installed on this PC, sky-blue = available to 1-click download
+                let dot = if pill.installed {
+                    accent
+                } else {
+                    [0.42, 0.76, 1.0, 0.85]
+                };
+                quads.push(QuadInstance::rounded_box(
+                    [hb.x + 12.0, hb.y + 14.0, 7.0, 7.0],
+                    dot,
+                    dot,
+                    3.5,
+                    0.0,
+                    0.0,
+                ));
+
+                texts.push(
+                    TextItem::new(
+                        pill.title.clone(),
+                        hb.x + 26.0,
+                        hb.y + 9.0,
+                        13.0,
+                        if is_current {
+                            [244, 250, 252, 255]
+                        } else {
+                            [184, 200, 214, 235]
+                        },
+                    )
+                    .bounds(hb.w - 32.0, 20.0),
+                );
+            }
+        }
+
         // Action Buttons Row
-        let btn_y = 330.0;
-        let (primary_action, primary_label, primary_w, primary_color) = match active_app.install_state {
-            InstallState::Installed => (
-                SpineAction::LaunchApp(state.selected_app),
-                "Открыть",
-                176.0,
-                accent,
-            ),
-            InstallState::NotInstalled => (
-                SpineAction::InstallApp(state.selected_app),
-                "Скачать и установить",
-                228.0,
-                [0.42, 0.78, 1.0, 1.0],
-            ),
-            InstallState::Installing => (
-                SpineAction::InstallApp(state.selected_app),
-                "Устанавливается...",
-                228.0,
-                [0.96, 0.76, 0.34, 1.0],
-            ),
-            InstallState::Failed(_) => (
-                SpineAction::InstallApp(state.selected_app),
-                "Повторить установку",
-                228.0,
-                [0.42, 0.78, 1.0, 1.0],
-            ),
-        };
+        let btn_y = 316.0;
+        let (primary_action, primary_label, primary_w, primary_color) =
+            match active_app.install_state {
+                InstallState::Installed => (
+                    SpineAction::LaunchApp(state.selected_app),
+                    "Открыть",
+                    176.0,
+                    accent,
+                ),
+                InstallState::NotInstalled => (
+                    SpineAction::InstallApp(state.selected_app),
+                    "Скачать и установить",
+                    228.0,
+                    [0.42, 0.78, 1.0, 1.0],
+                ),
+                InstallState::Installing => (
+                    SpineAction::InstallApp(state.selected_app),
+                    "Устанавливается...",
+                    228.0,
+                    [0.96, 0.76, 0.34, 1.0],
+                ),
+                InstallState::Failed(_) => (
+                    SpineAction::InstallApp(state.selected_app),
+                    "Повторить установку",
+                    228.0,
+                    [0.42, 0.78, 1.0, 1.0],
+                ),
+            };
         let launch_hov = self.hovered == Some(primary_action);
         quads.push(QuadInstance::rounded_box(
             [room_x, btn_y, primary_w, 50.0],
@@ -659,10 +759,27 @@ impl CleanSpineShell {
         );
 
         let off = primary_w + 14.0;
+        let split_chrome_label = format!("{} + Chrome", ide_title);
+        let split_ai_label = format!("{} + {}", ide_title, ai_title);
         let secondary_buttons = [
-            (room_x + off, 224.0, "Antigravity + Chrome", SpineAction::SplitAgyChrome),
-            (room_x + off + 238.0, 224.0, "Antigravity + Gemini", SpineAction::SplitAgyGemini),
-            (room_x + off + 476.0, 194.0, "Команды  Alt+Space", SpineAction::OpenPalette),
+            (
+                room_x + off,
+                224.0,
+                split_chrome_label.as_str(),
+                SpineAction::SplitAgyChrome,
+            ),
+            (
+                room_x + off + 238.0,
+                224.0,
+                split_ai_label.as_str(),
+                SpineAction::SplitAgyGemini,
+            ),
+            (
+                room_x + off + 476.0,
+                194.0,
+                "Команды  Alt+Space",
+                SpineAction::OpenPalette,
+            ),
         ];
         for (bx, bw, label, act) in secondary_buttons {
             let hov = self.hovered == Some(act);
@@ -692,7 +809,7 @@ impl CleanSpineShell {
                     state.disk_used_gb, state.disk_total_gb
                 ),
                 room_x,
-                442.0,
+                424.0,
                 15.0,
                 [198, 214, 226, 235],
             )
@@ -704,7 +821,7 @@ impl CleanSpineShell {
         let gap = 14.0;
         let card_w = ((room_w - gap * (cols as f32 - 1.0)) / cols as f32).clamp(160.0, 320.0);
         let card_h = 104.0;
-        let grid_y = 486.0;
+        let grid_y = 468.0;
 
         if state.projects.is_empty() {
             quads.push(QuadInstance::rounded_box(
@@ -726,6 +843,7 @@ impl CleanSpineShell {
                 .bounds(500.0, 24.0),
             );
         } else {
+            let open_in_label = format!("Открыть в {}", ide_title);
             for (idx, proj) in state.projects.iter().take(8).enumerate() {
                 let col = (idx % cols) as f32;
                 let row = (idx / cols) as f32;
@@ -752,7 +870,7 @@ impl CleanSpineShell {
                 );
                 texts.push(
                     TextItem::new(
-                        "Открыть в Antigravity",
+                        open_in_label.clone(),
                         cx + 18.0,
                         cy + 62.0,
                         12.0,
@@ -779,12 +897,17 @@ impl CleanSpineShell {
             0.0,
         ));
         texts.push(
-            TextItem::new("+ Новый проект", room_x + 34.0, new_y + 13.0, 14.0, [232, 248, 242, 255])
-                .bold()
-                .bounds(160.0, 22.0),
+            TextItem::new(
+                "+ Новый проект",
+                room_x + 34.0,
+                new_y + 13.0,
+                14.0,
+                [232, 248, 242, 255],
+            )
+            .bold()
+            .bounds(160.0, 22.0),
         );
 
-        // Subtle footer hint / notice
         let footer_msg = state.notice.as_deref().unwrap_or(
             "Win или верхний левый угол — вернуть VibeOS   ·   Ctrl+Alt+Shift+Backspace — аварийный выход в Windows",
         );
@@ -793,13 +916,12 @@ impl CleanSpineShell {
                 .bounds(room_w, 20.0),
         );
 
-        // 4. Command Palette / Micro-terminal overlay
         if self.palette_spring.value > 0.02 {
             self.draw_palette(vp, state, accent, &mut quads, &mut texts);
         }
 
         SceneFrame {
-            backdrop_style: 2, // Kinetic Spine architectural slate backdrop
+            backdrop_style: 2,
             accent_rgb: Self::ACCENT_RGB,
             pointer_norm: [
                 (pointer[0] / vp[0].max(1.0)).clamp(0.0, 1.0),
@@ -982,7 +1104,6 @@ mod tests {
         let mut shell = CleanSpineShell::new();
         let mut state = CleanOsState::initial(true);
 
-        // Hover on left edge of 2nd card (x=38) — hitbox must NOT move out from under pointer
         let initial_boxes = shell.hitboxes(vp, &state);
         let gemini_hb_before = initial_boxes
             .iter()
@@ -1000,7 +1121,6 @@ mod tests {
             "hovering left edge of card must not oscillate out of hitbox"
         );
 
-        // When palette is open, clicking top-right Exit/Reboot must NOT trigger background actions
         state.palette_open = true;
         let palette_boxes = shell.hitboxes(vp, &state);
         assert!(
@@ -1048,5 +1168,42 @@ mod tests {
                 .any(|t| t.text.contains("Не установлено · Скачать")),
             "missing app card in spine must invite downloading"
         );
+    }
+
+    #[test]
+    fn test_spine_exposes_variant_switcher_pills_for_ide_and_assistant_without_overlaps() {
+        let vp = [1920.0_f32, 1080.0_f32];
+        let shell = CleanSpineShell::new();
+
+        for (slot, expected_min) in [(AppId::Antigravity, 6usize), (AppId::Gemini, 5usize)] {
+            let mut state = CleanOsState::initial(true);
+            state.selected_app = slot;
+            let pills: Vec<Hitbox> = shell
+                .hitboxes(vp, &state)
+                .into_iter()
+                .filter_map(|(hb, act)| match act {
+                    SpineAction::SelectVariant(s, _) if s == slot => Some(hb),
+                    _ => None,
+                })
+                .collect();
+
+            assert!(
+                pills.len() >= expected_min,
+                "slot {:?} must have at least {} variant pills, got {}",
+                slot,
+                expected_min,
+                pills.len()
+            );
+            for i in 0..pills.len() {
+                assert!(pills[i].x + pills[i].w <= vp[0]);
+                for j in (i + 1)..pills.len() {
+                    assert!(
+                        !pills[i].intersects(&pills[j]),
+                        "variant pills overlap for {:?}",
+                        slot
+                    );
+                }
+            }
+        }
     }
 }

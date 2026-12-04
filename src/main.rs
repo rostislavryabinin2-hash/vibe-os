@@ -10,7 +10,8 @@ use vibe_os::engine::renderer::VibeRenderer;
 use vibe_os::engine::spring::{FrameScheduler, RenderMode};
 use vibe_os::input::hooks::{HotkeyEvent, spawn_global_hooks};
 use vibe_os::sys::installer::{
-    InstallState, install_app_silently, resolve_installed_exe,
+    InstallState, active_variant_for_spec, install_variant_silently, resolve_installed_exe,
+    resolve_variant_exe, variants_for_slot,
 };
 use vibe_os::sys::optimizer::{
     acquire_single_instance_mutex, enter_vibe_mode, is_elevated, mark_clean_exit,
@@ -150,6 +151,15 @@ impl VibeOsApp {
     fn refresh_installed_apps(&mut self) {
         for id in AppId::ALL {
             let idx = id.index();
+            if let Some(spec) = self.cfg.app(id) {
+                let active_v = active_variant_for_spec(spec);
+                self.state.apps[idx].apply_variant(active_v.key);
+            }
+            for (v_idx, variant) in variants_for_slot(id).iter().enumerate() {
+                if let Some(pill) = self.state.apps[idx].variants.get_mut(v_idx) {
+                    pill.installed = resolve_variant_exe(variant).is_some();
+                }
+            }
             if self.state.apps[idx].install_state == InstallState::Installing {
                 continue;
             }
@@ -166,11 +176,44 @@ impl VibeOsApp {
         }
     }
 
+    fn select_slot_variant(&mut self, slot: AppId, variant_idx: usize) {
+        let variants = variants_for_slot(slot);
+        let Some(chosen) = variants.get(variant_idx) else {
+            return;
+        };
+        if let Some(spec) = self.cfg.app_mut(slot) {
+            spec.variant_key = chosen.key.to_string();
+            spec.label = chosen.title.to_string();
+        }
+        let idx = slot.index();
+        self.state.apps[idx].apply_variant(chosen.key);
+        let is_installed = resolve_variant_exe(chosen).is_some();
+        self.state.apps[idx].install_state = if is_installed {
+            InstallState::Installed
+        } else {
+            InstallState::NotInstalled
+        };
+        if self.state.disk_mounted {
+            let cfg_path = PathBuf::from(format!(r"{}:\vibe-os\config.toml", self.cfg.drive_letter));
+            let _ = self.cfg.save(&cfg_path);
+        }
+        self.state.notice = Some(if is_installed {
+            format!("Выбран инструмент: {}", chosen.title)
+        } else {
+            format!(
+                "Выбран {} — нажмите «Скачать и установить» для установки с {}",
+                chosen.title, chosen.official_host
+            )
+        });
+        self.dirty = true;
+    }
+
     fn start_app_install(&mut self, id: AppId) {
         let idx = id.index();
         if self.state.apps[idx].install_state == InstallState::Installing {
             return;
         }
+        let variant_key = self.state.apps[idx].variant_key.clone();
         let title = self.state.apps[idx].title.clone();
         self.state.selected_app = id;
         self.state.apps[idx].install_state = InstallState::Installing;
@@ -182,9 +225,9 @@ impl VibeOsApp {
 
         let proxy = self.proxy.clone();
         std::thread::Builder::new()
-            .name(format!("vibe-install-{}", id.short_code()))
+            .name(format!("vibe-install-{}", variant_key))
             .spawn(move || {
-                let res = install_app_silently(id);
+                let res = install_variant_silently(&variant_key);
                 let _ = proxy.send_event(UserEvent::InstallFinished(id, res));
             })
             .ok();
@@ -324,6 +367,9 @@ impl VibeOsApp {
                     self.state.selected_app = id;
                     self.dirty = true;
                 }
+            }
+            SpineAction::SelectVariant(slot, variant_idx) => {
+                self.select_slot_variant(slot, variant_idx);
             }
             SpineAction::LaunchApp(id) => {
                 self.focus_or_launch_app(id);

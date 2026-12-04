@@ -1,5 +1,5 @@
 use crate::config::{AppId, VibeConfig};
-use crate::sys::installer::resolve_installed_exe;
+use crate::sys::installer::{active_variant_for_spec, resolve_installed_exe};
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
@@ -241,16 +241,38 @@ pub fn enumerate_top_windows() -> Vec<WindowCandidate> {
 
 pub fn find_app_hwnd(cfg: &VibeConfig, id: AppId) -> Option<isize> {
     let spec = cfg.app(id)?;
-    let exe_name = spec.exe_path.file_name()?.to_string_lossy();
+    let variant = active_variant_for_spec(spec);
     let candidates = enumerate_top_windows();
-    filter_main_window_hwnd(&candidates, &exe_name)
+    filter_main_window_hwnd(&candidates, variant.exe_name)
 }
 
 pub fn launch_app(cfg: &VibeConfig, id: AppId, extra_arg: Option<&str>) -> io::Result<()> {
     let spec = cfg
         .app(id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "App spec missing"))?;
+    let variant = active_variant_for_spec(spec);
     let exe_path = resolve_installed_exe(spec).unwrap_or_else(|| spec.exe_path.clone());
+
+    if variant.is_cli {
+        let cwd = extra_arg
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| {
+                let p = cfg.projects_dir();
+                if p.is_dir() {
+                    p
+                } else {
+                    std::path::PathBuf::from("C:\\")
+                }
+            });
+        let exe_str = exe_path.to_string_lossy().to_string();
+        Command::new("cmd")
+            .args(["/K", &exe_str])
+            .current_dir(cwd)
+            .spawn()?;
+        return Ok(());
+    }
+
     let mut cmd = Command::new(&exe_path);
     for arg in &spec.args {
         cmd.arg(arg);

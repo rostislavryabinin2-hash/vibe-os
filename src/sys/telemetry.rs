@@ -213,8 +213,17 @@ fn query_process_memory_breakdown() -> ([u64; 4], [bool; 4], Vec<(AppId, u32)>, 
                     let pid = entry.th32ProcessID;
 
                     let matched = match name.as_str() {
-                        "antigravity.exe" => Some(AppId::Antigravity),
-                        "gemini.exe" => Some(AppId::Gemini),
+                        "antigravity.exe"
+                        | "cursor.exe"
+                        | "windsurf.exe"
+                        | "code.exe"
+                        | "zed.exe"
+                        | "codex.exe" => Some(AppId::Antigravity),
+                        "gemini.exe"
+                        | "claude.exe"
+                        | "chatgpt.exe"
+                        | "lm studio.exe"
+                        | "cherry studio.exe" => Some(AppId::Gemini),
                         "chrome.exe" => Some(AppId::Chrome),
                         "happ.exe" | "happd.exe" => {
                             happ_active = true;

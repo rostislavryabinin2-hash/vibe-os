@@ -9,7 +9,10 @@
   - Резидентная память в простое — **~17–30 МБ Working Set**, вес бинарника **~5 МБ** (грузит строго `Segoe UI` и `Consolas` вместо всех системных шрифтов Windows).
 - **Чистый интерфейс Kinetic Spine**:
   - Боковой выезжающий «позвоночник» с 4 приложениями (**Antigravity**, **Gemini Desktop**, **Google Chrome**, **Happ**) и просторная рабочая область без таскбара, иконок и визуального шума.
-  - **Установка недостающих приложений в 1 клик**: если какого-то из 4 приложений нет на ПК, прямо на его месте появляется кнопка **«Скачать и установить»** — VibeOS тихо скачает и поставит его с официального источника (`Google.Antigravity`, `Google.GeminiDesktop`, `Google.Chrome`, `Happ.Happ` через `winget` + прямые официальные `.exe` fallback) без открытия браузера.
+  - **Выбор ИИ и установка в 1 клик (без браузера)**: прямо в интерфейсе можно переключить и тихо скачать с официальных источников альтернативы для обоих ИИ-слотов:
+    - **Слот 1 (AI IDE / Код-агент)**: `Antigravity` (`Google.Antigravity`), `Claude Code` (`Anthropic.ClaudeCode`), `Codex` (`OpenAI.Codex`), `Cursor` (`Anysphere.Cursor`), `Windsurf` (`Codeium.Windsurf`), `VS Code` (`Microsoft.VisualStudioCode`), `Zed` (`ZedIndustries.Zed`).
+    - **Слот 2 (ИИ-ассистент)**: `Gemini` (`Google.GeminiDesktop`), `Claude` (`Anthropic.Claude`), `ChatGPT` (`OpenAI.ChatGPT`), `LM Studio` (`ElementLabs.LMStudio`), `Cherry Studio` (`kangfenmao.CherryStudio`).
+    - **Слоты 3–4**: `Chrome` (`Google.Chrome`) и `Happ` (`Happ.Happ`) — с прямым официальным `.exe` fallback.
 - **Отдельный динамический диск `V:\` на 50 ГБ (VHDX)**:
   - Идемпотентно создаётся и монтируется как `V:\` (`V:\projects`, `V:\chrome-profile`, `V:\vibe-os`).
   - Chrome запускается с изолированным чистым профилем `--user-data-dir=V:\chrome-profile`, не таща лишние вкладки и расширения из основной Windows.
