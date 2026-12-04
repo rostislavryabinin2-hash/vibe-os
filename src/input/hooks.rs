@@ -1,0 +1,248 @@
+use crate::config::AppId;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyEvent {
+    ToggleShell,
+    OpenPalette,
+    FocusApp(AppId),
+    HotCornerTopLeft,
+    EmergencyExit,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WinTapDetector {
+    win_down: bool,
+    combo_used: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ModifierSnapshot {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+fn is_win_vk(vk: u32) -> bool {
+    vk == VK_LWIN.0 as u32 || vk == VK_RWIN.0 as u32
+}
+
+impl WinTapDetector {
+    pub fn on_key(&mut self, vk: u32, is_down: bool) -> Option<HotkeyEvent> {
+        if is_win_vk(vk) {
+            if is_down {
+                if !self.win_down {
+                    self.win_down = true;
+                    self.combo_used = false;
+                }
+                None
+            } else {
+                let fire = self.win_down && !self.combo_used;
+                self.win_down = false;
+                self.combo_used = false;
+                if fire {
+                    Some(HotkeyEvent::ToggleShell)
+                } else {
+                    None
+                }
+            }
+        } else {
+            if self.win_down && is_down {
+                self.combo_used = true;
+            }
+            None
+        }
+    }
+}
+
+pub fn match_hotkey(vk: u32, is_down: bool, mods: ModifierSnapshot) -> Option<HotkeyEvent> {
+    if !is_down {
+        return None;
+    }
+
+    if mods.ctrl && mods.alt && mods.shift && vk == VK_BACK.0 as u32 {
+        return Some(HotkeyEvent::EmergencyExit);
+    }
+
+    if mods.alt && !mods.ctrl && !mods.shift {
+        if vk == VK_SPACE.0 as u32 {
+            return Some(HotkeyEvent::OpenPalette);
+        }
+        match vk {
+            0x31 => return Some(HotkeyEvent::FocusApp(AppId::Antigravity)),
+            0x32 => return Some(HotkeyEvent::FocusApp(AppId::Gemini)),
+            0x33 => return Some(HotkeyEvent::FocusApp(AppId::Chrome)),
+            0x34 => return Some(HotkeyEvent::FocusApp(AppId::Happ)),
+            _ => {}
+        }
+    }
+
+    None
+}
+
+pub fn is_top_left_hot_corner(x: i32, y: i32) -> bool {
+    x >= 0 && y >= 0 && x <= 4 && y <= 4
+}
+
+struct HookRuntime {
+    callback: Box<dyn Fn(HotkeyEvent) + Send + 'static>,
+    win_tap: WinTapDetector,
+    last_corner_fire: Option<Instant>,
+}
+
+static HOOK_STATE: OnceLock<Mutex<HookRuntime>> = OnceLock::new();
+
+fn current_modifiers() -> ModifierSnapshot {
+    unsafe {
+        ModifierSnapshot {
+            ctrl: (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0,
+            alt: (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0,
+            shift: (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0,
+        }
+    }
+}
+
+unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let msg = wparam.0 as u32;
+        let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+        if (is_down || is_up)
+            && let Some(lock) = HOOK_STATE.get()
+            && let Ok(mut rt) = lock.lock()
+        {
+            if let Some(ev) = rt.win_tap.on_key(kb.vkCode, is_down) {
+                (rt.callback)(ev);
+            } else if let Some(ev) = match_hotkey(kb.vkCode, is_down, current_modifiers()) {
+                (rt.callback)(ev);
+                // Swallow Alt+Space so Windows system menu doesn't pop up
+                if ev == HotkeyEvent::OpenPalette {
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && wparam.0 as u32 == WM_MOUSEMOVE {
+        let ms = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        if is_top_left_hot_corner(ms.pt.x, ms.pt.y)
+            && let Some(lock) = HOOK_STATE.get()
+            && let Ok(mut rt) = lock.lock()
+        {
+            let now = Instant::now();
+            let allow = rt
+                .last_corner_fire
+                .map(|t| now.duration_since(t) >= Duration::from_millis(750))
+                .unwrap_or(true);
+            if allow {
+                rt.last_corner_fire = Some(now);
+                (rt.callback)(HotkeyEvent::HotCornerTopLeft);
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Spawns a dedicated low-CPU Win32 hook thread listening for Win-tap, Alt+Space,
+/// Alt+1..4, top-left hot corner, and Ctrl+Alt+Shift+Backspace emergency exit.
+pub fn spawn_global_hooks(callback: impl Fn(HotkeyEvent) + Send + 'static) {
+    let _ = HOOK_STATE.set(Mutex::new(HookRuntime {
+        callback: Box::new(callback),
+        win_tap: WinTapDetector::default(),
+        last_corner_fire: None,
+    }));
+
+    std::thread::Builder::new()
+        .name("vibe-global-hooks".into())
+        .spawn(|| unsafe {
+            let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), None, 0);
+            let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0);
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if let Ok(h) = kb {
+                let _ = UnhookWindowsHookEx(h);
+            }
+            if let Ok(h) = ms {
+                let _ = UnhookWindowsHookEx(h);
+            }
+        })
+        .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VK_LWIN_U32: u32 = 0x5B;
+    const VK_E_U32: u32 = 0x45;
+    const VK_BACK_U32: u32 = 0x08;
+    const VK_SPACE_U32: u32 = 0x20;
+    const VK_1_U32: u32 = 0x31;
+    const VK_4_U32: u32 = 0x34;
+
+    #[test]
+    fn test_win_tap_ignored_when_combo_key_pressed() {
+        let mut det = WinTapDetector::default();
+
+        assert_eq!(det.on_key(VK_LWIN_U32, true), None);
+        assert_eq!(det.on_key(VK_LWIN_U32, false), Some(HotkeyEvent::ToggleShell));
+
+        assert_eq!(det.on_key(VK_LWIN_U32, true), None);
+        assert_eq!(det.on_key(VK_E_U32, true), None);
+        assert_eq!(det.on_key(VK_E_U32, false), None);
+        assert_eq!(det.on_key(VK_LWIN_U32, false), None);
+    }
+
+    #[test]
+    fn test_emergency_exit_combo_fires_immediately() {
+        let mods = ModifierSnapshot {
+            ctrl: true,
+            alt: true,
+            shift: true,
+        };
+        assert_eq!(
+            match_hotkey(VK_BACK_U32, true, mods),
+            Some(HotkeyEvent::EmergencyExit)
+        );
+
+        let alt_only = ModifierSnapshot {
+            ctrl: false,
+            alt: true,
+            shift: false,
+        };
+        assert_eq!(
+            match_hotkey(VK_SPACE_U32, true, alt_only),
+            Some(HotkeyEvent::OpenPalette)
+        );
+        assert_eq!(
+            match_hotkey(VK_1_U32, true, alt_only),
+            Some(HotkeyEvent::FocusApp(AppId::Antigravity))
+        );
+        assert_eq!(
+            match_hotkey(VK_4_U32, true, alt_only),
+            Some(HotkeyEvent::FocusApp(AppId::Happ))
+        );
+
+        assert!(is_top_left_hot_corner(0, 0));
+        assert!(is_top_left_hot_corner(4, 3));
+        assert!(!is_top_left_hot_corner(20, 2));
+    }
+}

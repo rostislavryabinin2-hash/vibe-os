@@ -1,0 +1,389 @@
+use crate::config::{AppId, VibeConfig};
+use std::collections::HashMap;
+use std::io;
+use std::path::Path;
+use std::process::Command;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP,
+    IsWindow, IsWindowVisible, SW_MINIMIZE, SW_RESTORE, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, PWSTR};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutPreset {
+    DesktopHome,
+    Focus(AppId),
+    Split6535(AppId, AppId),
+    Split5050(AppId, AppId),
+    HappFloat,
+}
+
+#[derive(Debug, Clone)]
+pub struct WindowCandidate {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub image_name: String,
+    pub visible: bool,
+    pub width: i32,
+    pub height: i32,
+    pub is_tool_window: bool,
+}
+
+pub fn compute_layout_rects(
+    preset: LayoutPreset,
+    screen: Rect,
+    hud_inset_top: i32,
+    gap_px: i32,
+) -> Vec<(AppId, Rect)> {
+    let usable_x = screen.x + gap_px;
+    let usable_y = screen.y + hud_inset_top + gap_px;
+    let usable_w = (screen.w - gap_px * 2).max(320);
+    let usable_h = (screen.h - hud_inset_top - gap_px * 2).max(240);
+
+    match preset {
+        LayoutPreset::DesktopHome => vec![],
+        LayoutPreset::Focus(app) => vec![(
+            app,
+            Rect {
+                x: usable_x,
+                y: usable_y,
+                w: usable_w,
+                h: usable_h,
+            },
+        )],
+        LayoutPreset::Split6535(left, right) => {
+            let left_w = ((usable_w - gap_px) as f32 * 0.65).round() as i32;
+            let right_w = usable_w - gap_px - left_w;
+            vec![
+                (
+                    left,
+                    Rect {
+                        x: usable_x,
+                        y: usable_y,
+                        w: left_w,
+                        h: usable_h,
+                    },
+                ),
+                (
+                    right,
+                    Rect {
+                        x: usable_x + left_w + gap_px,
+                        y: usable_y,
+                        w: right_w,
+                        h: usable_h,
+                    },
+                ),
+            ]
+        }
+        LayoutPreset::Split5050(left, right) => {
+            let half_w = (usable_w - gap_px) / 2;
+            vec![
+                (
+                    left,
+                    Rect {
+                        x: usable_x,
+                        y: usable_y,
+                        w: half_w,
+                        h: usable_h,
+                    },
+                ),
+                (
+                    right,
+                    Rect {
+                        x: usable_x + half_w + gap_px,
+                        y: usable_y,
+                        w: half_w,
+                        h: usable_h,
+                    },
+                ),
+            ]
+        }
+        LayoutPreset::HappFloat => {
+            let w = 440.min(usable_w);
+            let h = 680.min(usable_h);
+            vec![(
+                AppId::Happ,
+                Rect {
+                    x: screen.x + screen.w - w - gap_px * 2,
+                    y: usable_y + gap_px,
+                    w,
+                    h,
+                },
+            )]
+        }
+    }
+}
+
+pub fn filter_main_window_hwnd(
+    candidates: &[WindowCandidate],
+    target_exe_name: &str,
+) -> Option<isize> {
+    let target = target_exe_name.to_ascii_lowercase();
+    candidates
+        .iter()
+        .filter(|c| {
+            c.visible
+                && !c.is_tool_window
+                && c.width >= 200
+                && c.height >= 120
+                && c.image_name.to_ascii_lowercase() == target
+        })
+        .max_by_key(|c| (c.width as i64) * (c.height as i64))
+        .map(|c| c.hwnd)
+}
+
+fn query_pid_image_name(pid: u32) -> Option<String> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if !ok || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        Path::new(&full)
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+    }
+}
+
+pub fn enumerate_top_windows() -> Vec<WindowCandidate> {
+    let mut list: Vec<WindowCandidate> = Vec::new();
+    let mut pid_cache: HashMap<u32, String> = HashMap::new();
+
+    struct Ctx<'a> {
+        list: &'a mut Vec<WindowCandidate>,
+        pid_cache: &'a mut HashMap<u32, String>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(lparam.0 as *mut Ctx<'_>) };
+        let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        if !visible {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        if pid == 0 {
+            return BOOL(1);
+        }
+
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            return BOOL(1);
+        }
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        let is_tool = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
+
+        let image_name = ctx
+            .pid_cache
+            .entry(pid)
+            .or_insert_with(|| query_pid_image_name(pid).unwrap_or_default())
+            .clone();
+
+        if !image_name.is_empty() {
+            ctx.list.push(WindowCandidate {
+                hwnd: hwnd.0 as isize,
+                pid,
+                image_name,
+                visible,
+                width: rect.right - rect.left,
+                height: rect.bottom - rect.top,
+                is_tool_window: is_tool,
+            });
+        }
+        BOOL(1)
+    }
+
+    let mut ctx = Ctx {
+        list: &mut list,
+        pid_cache: &mut pid_cache,
+    };
+
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut _ as isize));
+    }
+
+    list
+}
+
+pub fn find_app_hwnd(cfg: &VibeConfig, id: AppId) -> Option<isize> {
+    let spec = cfg.app(id)?;
+    let exe_name = spec.exe_path.file_name()?.to_string_lossy();
+    let candidates = enumerate_top_windows();
+    filter_main_window_hwnd(&candidates, &exe_name)
+}
+
+pub fn launch_app(cfg: &VibeConfig, id: AppId, extra_arg: Option<&str>) -> io::Result<()> {
+    let spec = cfg
+        .app(id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "App spec missing"))?;
+    let mut cmd = Command::new(&spec.exe_path);
+    for arg in &spec.args {
+        cmd.arg(arg);
+    }
+    if let Some(extra) = extra_arg {
+        cmd.arg(extra);
+    }
+    cmd.spawn()?;
+    Ok(())
+}
+
+pub fn snap_hwnd_to_rect(hwnd_raw: isize, rect: Rect) -> bool {
+    let hwnd = HWND(hwnd_raw as *mut _);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let ok = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            SWP_SHOWWINDOW,
+        )
+        .is_ok();
+        let _ = SetForegroundWindow(hwnd);
+        ok
+    }
+}
+
+pub fn minimize_app_window(cfg: &VibeConfig, id: AppId) {
+    if let Some(hwnd_raw) = find_app_hwnd(cfg, id) {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        unsafe {
+            if IsWindow(Some(hwnd)).as_bool() {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            }
+        }
+    }
+}
+
+pub fn apply_layout(cfg: &VibeConfig, preset: LayoutPreset, screen: Rect) -> io::Result<()> {
+    let slots = compute_layout_rects(preset, screen, 44, 8);
+    for (app_id, rect) in slots {
+        if let Some(hwnd) = find_app_hwnd(cfg, app_id) {
+            snap_hwnd_to_rect(hwnd, rect);
+        } else {
+            launch_app(cfg, app_id, None)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tiling_layout_rects_and_hwnd_filtering() {
+        let screen = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+
+        let focus = compute_layout_rects(LayoutPreset::Focus(AppId::Antigravity), screen, 44, 8);
+        assert_eq!(focus.len(), 1);
+        assert_eq!(focus[0].0, AppId::Antigravity);
+        assert_eq!(
+            focus[0].1,
+            Rect {
+                x: 8,
+                y: 52,
+                w: 1904,
+                h: 1020
+            }
+        );
+
+        let split = compute_layout_rects(
+            LayoutPreset::Split6535(AppId::Antigravity, AppId::Chrome),
+            screen,
+            44,
+            8,
+        );
+        assert_eq!(split.len(), 2);
+        assert_eq!(split[0].0, AppId::Antigravity);
+        assert_eq!(split[1].0, AppId::Chrome);
+        assert!(split[0].1.w > split[1].1.w);
+        assert_eq!(split[0].1.x + split[0].1.w + 8, split[1].1.x);
+        assert_eq!(split[1].1.x + split[1].1.w + 8, 1920);
+
+        let half = compute_layout_rects(
+            LayoutPreset::Split5050(AppId::Antigravity, AppId::Gemini),
+            screen,
+            44,
+            8,
+        );
+        assert_eq!(half.len(), 2);
+        assert_eq!(half[0].1.w, half[1].1.w);
+
+        // HWND filtering: skip invisible, tiny splash screens, and tool windows
+        let candidates = vec![
+            WindowCandidate {
+                hwnd: 10,
+                pid: 1,
+                image_name: "chrome.exe".into(),
+                visible: false,
+                width: 1200,
+                height: 800,
+                is_tool_window: false,
+            },
+            WindowCandidate {
+                hwnd: 11,
+                pid: 2,
+                image_name: "chrome.exe".into(),
+                visible: true,
+                width: 40,
+                height: 40,
+                is_tool_window: false,
+            },
+            WindowCandidate {
+                hwnd: 12,
+                pid: 3,
+                image_name: "chrome.exe".into(),
+                visible: true,
+                width: 1400,
+                height: 900,
+                is_tool_window: true,
+            },
+            WindowCandidate {
+                hwnd: 13,
+                pid: 4,
+                image_name: "chrome.exe".into(),
+                visible: true,
+                width: 1400,
+                height: 900,
+                is_tool_window: false,
+            },
+        ];
+        assert_eq!(filter_main_window_hwnd(&candidates, "chrome.exe"), Some(13));
+    }
+}
