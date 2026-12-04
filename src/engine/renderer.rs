@@ -195,7 +195,10 @@ impl VibeRenderer {
             .expect("request DX12 adapter");
 
         let (device, queue) = adapter
-            .request_device(&DeviceDescriptor::default())
+            .request_device(&DeviceDescriptor {
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
+            })
             .await
             .expect("request wgpu device");
 
@@ -395,8 +398,25 @@ impl VibeRenderer {
             mapped_at_creation: false,
         });
 
-        // --- Glyphon text renderer ---
-        let font_system = FontSystem::new();
+        // --- Glyphon text renderer (load ONLY Segoe UI + Consolas = ~2.6 MB instead of 300 MB of system fonts!) ---
+        let font_system = {
+            let mut db = glyphon::fontdb::Database::new();
+            for font_path in [
+                r"C:\Windows\Fonts\segoeui.ttf",
+                r"C:\Windows\Fonts\segoeuib.ttf",
+                r"C:\Windows\Fonts\consola.ttf",
+                r"C:\Windows\Fonts\consolab.ttf",
+            ] {
+                let _ = db.load_font_file(font_path);
+            }
+            if db.is_empty() {
+                FontSystem::new()
+            } else {
+                db.set_sans_serif_family("Segoe UI");
+                db.set_monospace_family("Consolas");
+                FontSystem::new_with_locale_and_db("ru-RU".to_string(), db)
+            }
+        };
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);
