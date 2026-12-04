@@ -104,10 +104,15 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
-/// Acquires a system-wide named mutex so two instances of VibeOS never race on `restore_state.json`.
+/// Acquires a named mutex so two instances of VibeOS never race on `restore_state.json`.
+/// Tries `Global\` first (elevated/live), falling back to `Local\` when running without
+/// `SeCreateGlobalPrivilege` (non-elevated `--safe` mode).
 pub fn acquire_single_instance_mutex() -> Option<SingleInstanceGuard> {
     unsafe {
-        let handle = CreateMutexW(None, true, w!(r"Global\VibeOS_SingleInstance_Mutex")).ok()?;
+        let handle = match CreateMutexW(None, true, w!(r"Global\VibeOS_SingleInstance_Mutex")) {
+            Ok(h) => h,
+            Err(_) => CreateMutexW(None, true, w!(r"Local\VibeOS_SingleInstance_Mutex")).ok()?,
+        };
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(handle);
             return None;
@@ -173,10 +178,10 @@ pub fn merge_existing_unclean_state(
 }
 
 pub fn save_restore_state(path: &Path, state: &RestoreState) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(state)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -429,12 +434,7 @@ pub fn trim_working_sets(exclude_pids: &[u32]) -> TrimReport {
     let mut report = TrimReport::default();
 
     for (pid, name) in enumerate_processes() {
-        if pid <= 4 || pid == self_pid || excluded.contains(&pid) {
-            report.processes_skipped += 1;
-            continue;
-        }
-        let lower = name.to_ascii_lowercase();
-        if lower == "antigravity.exe" || lower == "happ.exe" || lower == "happd.exe" {
+        if pid <= 4 || pid == self_pid || excluded.contains(&pid) || is_protected_process(&name) {
             report.processes_skipped += 1;
             continue;
         }
@@ -449,9 +449,11 @@ pub fn trim_working_sets(exclude_pids: &[u32]) -> TrimReport {
 }
 
 /// Starts `C:\Windows\explorer.exe` with medium integrity (non-elevated) via a one-shot
-/// limited scheduled task, falling back to direct spawn if Task Scheduler is unavailable.
+/// limited scheduled task, waiting up to 4s for `explorer.exe` to actually spawn before
+/// deleting the temporary task.
 fn spawn_explorer_non_elevated() {
     let task_name = "VibeOS_RestoreExplorer";
+    // `/SC ONLOGON` is locale-independent (no 12h/24h time format pitfalls).
     let created = Command::new("schtasks")
         .args([
             "/Create",
@@ -460,9 +462,7 @@ fn spawn_explorer_non_elevated() {
             "/TR",
             r"C:\Windows\explorer.exe",
             "/SC",
-            "ONCE",
-            "/ST",
-            "00:00",
+            "ONLOGON",
             "/RL",
             "LIMITED",
             "/F",
@@ -472,6 +472,7 @@ fn spawn_explorer_non_elevated() {
         .map(|s| s.success())
         .unwrap_or(false);
 
+    let mut spawned_ok = false;
     if created {
         let ran = Command::new("schtasks")
             .args(["/Run", "/TN", task_name])
@@ -479,16 +480,27 @@ fn spawn_explorer_non_elevated() {
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
+        if ran {
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if enumerate_processes()
+                    .iter()
+                    .any(|(_, n)| n.eq_ignore_ascii_case("explorer.exe"))
+                {
+                    spawned_ok = true;
+                    break;
+                }
+            }
+        }
         let _ = Command::new("schtasks")
             .args(["/Delete", "/TN", task_name, "/F"])
             .creation_flags(CREATE_NO_WINDOW)
             .status();
-        if ran {
-            return;
-        }
     }
 
-    let _ = Command::new(r"C:\Windows\explorer.exe").spawn();
+    if !spawned_ok {
+        let _ = Command::new(r"C:\Windows\explorer.exe").spawn();
+    }
 }
 
 pub fn enter_vibe_mode(cfg: &VibeConfig, state_path: &Path) -> io::Result<RestoreState> {
@@ -512,11 +524,9 @@ pub fn enter_vibe_mode(cfg: &VibeConfig, state_path: &Path) -> io::Result<Restor
 
     // 2. Stop non-critical background services and persist after each stop
     for svc in &cfg.stop_services {
-        if stop_service_if_running(svc) {
-            if !state.stopped_services.contains(svc) {
-                state.stopped_services.push(svc.clone());
-                let _ = save_restore_state(state_path, &state);
-            }
+        if stop_service_if_running(svc) && !state.stopped_services.contains(svc) {
+            state.stopped_services.push(svc.clone());
+            let _ = save_restore_state(state_path, &state);
         }
     }
 
@@ -567,7 +577,26 @@ pub fn restore_windows_from_state(state_path: &Path) -> io::Result<()> {
         let lower = name.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "chrome.exe" | "gemini.exe" | "antigravity.exe" | "happ.exe"
+            "chrome.exe"
+                | "brave.exe"
+                | "zen.exe"
+                | "comet.exe"
+                | "gemini.exe"
+                | "claude.exe"
+                | "chatgpt.exe"
+                | "lm studio.exe"
+                | "cherry studio.exe"
+                | "antigravity.exe"
+                | "code.exe"
+                | "cursor.exe"
+                | "windsurf.exe"
+                | "pycharm64.exe"
+                | "zed.exe"
+                | "happ.exe"
+                | "happd.exe"
+                | "hiddify.exe"
+                | "v2rayn.exe"
+                | "amneziavpn.exe"
         ) {
             let _ = set_process_eco_qos(pid, false);
         }

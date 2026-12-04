@@ -9,9 +9,12 @@ $statePaths = @(
     "$env:LOCALAPPDATA\VibeOS\restore_state.json",
     "$env:USERPROFILE\VibeOS\restore_state.json"
 )
+Get-ChildItem "C:\Users\*\AppData\Local\VibeOS\restore_state.json" -ErrorAction SilentlyContinue | ForEach-Object {
+    $statePaths += $_.FullName
+}
 
-$servicesToStart = @("WSearch", "SysMain", "Spooler", "Themes", "TabletInputService")
-foreach ($sp in $statePaths) {
+$servicesToStart = @("WSearch", "SysMain", "Spooler", "DiagTrack", "MapsBroker", "TabletInputService", "WerSvc")
+foreach ($sp in ($statePaths | Select-Object -Unique)) {
     if (Test-Path $sp) {
         try {
             $state = Get-Content $sp -Raw | ConvertFrom-Json
@@ -30,8 +33,19 @@ foreach ($svc in $servicesToStart) {
 }
 
 if (-not (Get-Process -Name "explorer" -ErrorAction SilentlyContinue)) {
-    Write-Host "[VibeOS Restore] Starting explorer.exe..." -ForegroundColor Green
-    Start-Process "explorer.exe"
+    Write-Host "[VibeOS Restore] Starting non-elevated explorer.exe..." -ForegroundColor Green
+    $task = "VibeOS_RestoreExplorer"
+    schtasks /Create /TN $task /TR "C:\Windows\explorer.exe" /SC ONLOGON /RL LIMITED /F | Out-Null
+    schtasks /Run /TN $task | Out-Null
+    $ok = $false
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 200
+        if (Get-Process -Name "explorer" -ErrorAction SilentlyContinue) { $ok = $true; break }
+    }
+    schtasks /Delete /TN $task /F | Out-Null
+    if (-not $ok) {
+        Start-Process "C:\Windows\explorer.exe"
+    }
 }
 
 Write-Host "[VibeOS Restore] Done." -ForegroundColor Green

@@ -1,71 +1,110 @@
 # VibeOS
 
-Ультралёгкая операционная оболочка поверх Windows 10/11 на **Rust**, написанная на собственном событийном GPU-движке (`wgpu` + WGSL SDF-шейдеры + `glyphon`). Создана специально под чистый вайбкодинг на машинах с ограниченной ОЗУ (8 ГБ).
+**English** | [Русский](README.ru.md)
 
-## Главные фишки
+**VibeOS** is an ultra-lightweight vibecoding OS shell on top of Windows 10/11, written in **Rust** with a custom event-driven GPU engine (`wgpu` DX12 + true-sRGB WGSL SDF shaders + `glyphon`).
 
-- **Свой событийный GPU-движок (`wgpu` DX12 + `winit` + `glyphon`)**:
-  - 120 FPS при пружинных анимациях и **0% CPU / 0% GPU** в покое (`ControlFlow::Wait`).
-  - Резидентная память в простое — **~17–30 МБ Working Set**, вес бинарника **~5 МБ** (грузит строго `Segoe UI` и `Consolas` вместо всех системных шрифтов Windows).
-- **Чистый интерфейс Kinetic Spine (5 ролей по умолчанию)**:
-  - Боковой выезжающий «позвоночник» на 5 чистых ролей (**ИИ-агент** · **Редактор кода** · **Десктоп ИИ** · **Браузер** · **VPN и прокси**; по умолчанию: Antigravity, VS Code, Gemini, Chrome, Happ) и просторная рабочая область без таскбара, иконок и визуального шума.
-  - **Отдельная панель «Настройки» — выбор и 1-клик установка без браузера**:
-    - **ИИ-агент (`Alt+1`)**: `Antigravity`, `Claude Code`, `Codex`, `Cursor`, `Windsurf`.
-    - **Редактор кода (`Alt+2`)**: `VS Code`, `PyCharm`, `Zed`, `Cursor`, `Windsurf`.
-    - **Десктоп ИИ (`Alt+3`)**: `Gemini`, `Claude`, `ChatGPT`, `LM Studio`, `Cherry Studio`.
-    - **Браузер (`Alt+4`)**: `Chrome`, `Brave`, `Zen Browser`, `Comet`.
-    - **VPN и прокси (`Alt+5`)**: `Happ`, `Hiddify`, `v2rayN`, `AmneziaVPN`.
-    - **Инструменты разработчика (вкладка в Настройках)**: `Git`, `GitHub CLI`, `Node.js LTS`, `Bun`, `uv (Python)`, `Rust`, `Ollama`, `Windows Terminal`, `Figma`, `Bruno API` — все ставятся тихо в 1 клик через официальный `winget`.
-- **Отдельный динамический диск `V:\` на 50 ГБ (VHDX)**:
-  - Идемпотентно создаётся и монтируется как `V:\` (`V:\projects`, `V:\chrome-profile`, `V:\vibe-os`).
-  - Chrome запускается с изолированным чистым профилем `--user-data-dir=V:\chrome-profile`, не таща лишние вкладки и расширения из основной Windows.
-- **Агрессивная разгрузка Windows с железным откатом**:
-  - При входе в боевой режим поднимает независимый сторожевой процесс `vibe-watchdog.exe` (0.43 МБ), сохраняет исходное состояние в `restore_state.json`, временно отключает `explorer.exe`, некритичные фоновые службы (`WSearch`, `SysMain`, `DiagTrack`, `Spooler`, `MapsBroker`, `WerSvc`, `TabletInputService`) и сбрасывает фоновые Working Set.
-  - При любом выходе, падении или аварийном хоткее `Ctrl+Alt+Shift+Backspace` автоматически возвращает `explorer.exe` (с обычными non-elevated правами) и все остановленные службы.
-- **Умный RAM-диетчик (`EcoQoS`)**:
-  - Неактивные `Chrome` и `Gemini` через 60 сек в фоне переводятся в Windows Efficiency Mode (`ProcessPowerThrottling`) + мягкий тримминг памяти. `Antigravity`, `Happ` и оба окна активного сплита защищены всегда.
-- **Win32-тайлинг и встроенные модули**:
-  - Режимы `Focus 100%`, `Split 65/35` (Antigravity + Chrome), `Split 50/50` (Antigravity + Gemini), компактная карточка для `Happ`.
-  - Встроенный менеджер проектов на `V:\projects`, выпадающая палитра команд с асинхронным микро-терминалом (`Alt+Space`), нативная Win32-телеметрия и управление громкостью через WASAPI.
+Built for developers on **8 GB RAM** laptops who want a zero-distraction AI coding workspace instead of Windows desktop bloat.
 
-## Горячие клавиши
+- **~18 MB RAM** (`WorkingSet`) & **0% CPU / 0% GPU** when idle (`ControlFlow::Wait`)
+- **~5.4 MB** standalone binary — zero Electron, zero WebView, zero runtime bloat
+- **Bilingual UI (English / Русский)** — auto-detects Windows locale on first launch, 1-click toggle in Settings
+- **Ironclad Windows Recovery** — independent `vibe-watchdog.exe` (0.45 MB) restores `explorer.exe` and stopped services even on crash, plus a **Safe Mode** that never touches Windows
 
-| Хоткей | Действие |
+---
+
+## Why VibeOS?
+
+| Metric | Standard Windows 11 Desktop | VibeOS (Live Mode) |
+|---|---|---|
+| Shell Memory | `explorer.exe` + Search + Widgets + WebView2 | **`vibe-os.exe` ~18 MB RAM** |
+| Idle CPU / GPU | Background telemetry & indexing | **0% CPU / 0% GPU** (event-driven redraw) |
+| Workspace | Cluttered taskbar & notifications | **3-column OLED studio layout** (Roles · Stage · Live System Pulse) |
+| Browser Profile | Heavy personal profile with 50 tabs | **Isolated `V:\chrome-profile`** on a 50 GB VHDX disk |
+| Background Apps | Chrome & AI chat eat gigabytes in background | **EcoQoS RAM Diet** throttles idle Chrome/AI after 60s |
+
+---
+
+## Features
+
+### 1. Custom Event-Driven Rust GPU Engine
+- DirectX 12 (`wgpu` + software adapter fallback) with perceptual **true-sRGB** OLED obsidian shaders and smooth 120 FPS spring animations that drop to **0% CPU/GPU** the moment motion settles.
+- Native **Bahnschrift** (DIN 1451) + **Consolas** typography via `glyphon` / `cosmic-text` with exact optical centering (never indexes all 300+ system fonts).
+- **6 Studio Color Palettes** (*Sage, Amber, Cobalt, Coral, Monochrome, Lime*) and **3 Surface Materials** (*Glass, Solid, Soft Tint*).
+
+### 2. Five Core Roles + 1-Click Silent Installer (No Browser Needed)
+Switch any slot in **Settings → Apps** and install official builds silently via `winget`:
+- **AI Agent (`Alt+1`)**: Antigravity, Claude Code, Codex, Cursor, Windsurf
+- **Code Editor (`Alt+2`)**: VS Code, PyCharm, Zed, Cursor, Windsurf
+- **Desktop AI (`Alt+3`)**: Gemini, Claude, ChatGPT, LM Studio, Cherry Studio
+- **Browser (`Alt+4`)**: Chrome, Brave, Zen Browser, Comet
+- **VPN & Proxy (`Alt+5`)**: Happ, Hiddify, v2rayN, AmneziaVPN
+- **Dev Tools (`Settings → Dev Tools`)**: Git, GitHub CLI, Node.js LTS, Bun, uv (Python), Rust, Ollama, Windows Terminal, Figma, Bruno API
+
+### 3. Dedicated 50 GB Dynamic Disk (`V:\`)
+- Idempotently creates and mounts an expandable 50 GB VHDX (`V:\projects`, `V:\chrome-profile`, `V:\vibe-os`).
+- Isolates your vibecoding projects and lightweight browser profile cleanly from your main `C:\` system drive.
+
+### 4. Win32 Tiling, Command Palette & Guided Onboarding
+- **Tiling presets**: `Focus 100%`, `Split 65/35` (Agent + Browser), `Split 50/50` (Agent + Desktop AI), floating VPN card.
+- **Command Palette (`Alt+Space`)**: instant file search across `V:\projects` + built-in async micro-terminal (`git`, `cargo`, `npm`, stateful `cd`, 12s timeout).
+- **Built-in 4-Step Guide** + **Live System Pulse Rail** (RAM ring chart, `V:` disk bar, online status, shortcut reference).
+
+### 5. Safe by Design (Zero Risk to Windows)
+- **Try Safe Mode first**: `vibe-os.exe --safe` runs without Admin/UAC and leaves `explorer.exe` and Windows services untouched.
+- **Live Mode Protection**: saves original state atomically to `restore_state.json`, spawns `vibe-watchdog.exe` *before* stopping `explorer.exe`, and always restores `explorer.exe` with normal non-elevated (`LIMITED`) privileges.
+- **Emergency Exit**: press `Ctrl+Alt+Shift+Backspace` at any time (or run `scripts/restore-windows.ps1`).
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
 |---|---|
-| `Win` (короткое нажатие) / верхний левый угол | Вернуть VibeOS поверх окон |
-| `Alt+1` .. `Alt+5` | Фокус / запуск: ИИ-агент, Редактор кода, Десктоп ИИ, Браузер, VPN |
-| `Alt+Space` | Палитра команд и микро-терминал (`git`, `cargo`, `npm`, поиск на `V:\`) |
-| `Ctrl+Alt+Shift+Backspace` | Аварийный выход и полный возврат Windows |
+| `Win` (short tap) or top-left screen corner | Summon / toggle VibeOS above any window |
+| `Alt+1` .. `Alt+5` | Focus or launch: AI Agent, Code Editor, Desktop AI, Browser, VPN |
+| `Alt+Space` | Command Palette & built-in micro-terminal |
+| `Ctrl+Alt+Shift+Backspace` | Emergency exit & full Windows recovery |
 
-## Сборка и установка
+---
 
-Требования: Windows 10/11 x64, Rust (edition 2024).
+## Quick Start
+
+### Option A: Download Release Binaries
+Download the latest `vibe-os.exe` and `vibe-watchdog.exe` from [GitHub Releases](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest):
 
 ```powershell
-# Прогон тестов
+# Safe preview (no Admin required, Explorer stays running)
+.\vibe-os.exe --safe
+
+# Full VibeOS mode (mounts 50 GB V:\ disk, trims background bloat + watchdog)
+.\vibe-os.exe
+```
+
+### Option B: Build from Source
+Requirements: Windows 10/11 x64, Rust (edition 2024).
+
+```powershell
+# Run clippy & unit tests
+cargo clippy --all-targets -- -W clippy::all
 cargo test
 
-# Релизная сборка vibe-os.exe и vibe-watchdog.exe
+# Build optimized release binaries
 cargo build --release --bins
 
-# Установка в %USERPROFILE%\VibeOS\bin и создание ярлыков на Рабочем столе
+# Install to %USERPROFILE%\VibeOS\bin and create Desktop shortcuts
 powershell -ExecutionPolicy Bypass -File .\scripts\install-vibeos.ps1
 ```
 
-### Безопасный режим (без отключения `explorer.exe`)
-
-```powershell
-.\target\release\vibe-os.exe --safe
-```
-
-### Аварийное восстановление Windows вручную
-
-Если когда-либо потребуется вернуть `explorer.exe` и службы вручную:
+### Manual Windows Recovery
+If you ever need to restore `explorer.exe` and Windows services manually:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\restore-windows.ps1
 ```
 
-## Лицензия
+---
 
-MIT — см. [LICENSE](LICENSE).
+## License
+
+MIT — see [LICENSE](LICENSE).

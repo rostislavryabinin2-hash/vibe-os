@@ -139,12 +139,7 @@ pub fn query_disk_stats(drive_letter: char) -> io::Result<DiskStats> {
             Some(&mut total),
             Some(&mut total_free),
         )
-        .map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::Other,
-                format!("GetDiskFreeSpaceExW failed: {}", e),
-            )
-        })?;
+        .map_err(|e| io::Error::other(format!("GetDiskFreeSpaceExW failed: {}", e)))?;
     }
 
     Ok(DiskStats {
@@ -154,7 +149,7 @@ pub fn query_disk_stats(drive_letter: char) -> io::Result<DiskStats> {
     })
 }
 
-/// Checks via PowerShell storage cmdlets if `vhdx_path` is already attached (and on which letter).
+/// Checks via PowerShell storage cmdlets if `vhdx_path` is already attached (and on which letter, or '?' if mounted without a letter).
 fn query_attached_vhdx_letter(vhdx_path: &Path) -> Option<char> {
     let escaped = vhdx_path.to_string_lossy().replace('\'', "''");
     let ps = format!(
@@ -171,7 +166,7 @@ fn query_attached_vhdx_letter(vhdx_path: &Path) -> Option<char> {
         .output()
         .ok()?;
     let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    txt.chars().next().filter(|c| c.is_ascii_alphabetic())
+    txt.chars().next().filter(|c| c.is_ascii_alphabetic() || *c == '?')
 }
 
 pub fn detect_disk_state(vhdx_path: &Path, target_letter: char) -> DiskState {
@@ -193,7 +188,13 @@ fn run_diskpart(script: &str) -> io::Result<()> {
         return Ok(());
     }
     let tmp_script = std::env::temp_dir().join(format!("vibe_diskpart_{}.txt", std::process::id()));
-    fs::write(&tmp_script, script)?;
+    // Write UTF-16LE with BOM so diskpart /s handles Cyrillic/Unicode paths in %USERPROFILE% reliably
+    let mut utf16_bytes = Vec::with_capacity(2 + script.len() * 2);
+    utf16_bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in script.encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(&tmp_script, &utf16_bytes)?;
 
     let output = Command::new("diskpart")
         .arg("/s")
@@ -207,25 +208,34 @@ fn run_diskpart(script: &str) -> io::Result<()> {
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("diskpart failed ({}): {} {}", output.status, stdout, stderr),
-        ));
+        return Err(io::Error::other(format!(
+            "diskpart failed ({}): {} {}",
+            output.status, stdout, stderr
+        )));
     }
     Ok(())
 }
 
 /// Idempotently mounts an existing VHDX and ensures its partition has `target_letter`,
-/// tolerating Windows PnP auto-assigning the letter on attach.
+/// waiting up to 5s for Windows PnP to expose the partition after attach.
 fn attach_and_ensure_letter_ps(vhdx_path: &Path, target_letter: char) -> io::Result<()> {
     let escaped = vhdx_path.to_string_lossy().replace('\'', "''");
     let letter = target_letter.to_ascii_uppercase();
     let ps = format!(
         "$ErrorActionPreference='Stop'; \
          $img = Get-DiskImage -ImagePath '{p}'; \
-         if (-not $img.Attached) {{ Mount-DiskImage -ImagePath '{p}' | Out-Null; Start-Sleep -Milliseconds 600; $img = Get-DiskImage -ImagePath '{p}'; }} \
-         $part = Get-Disk -Number $img.Number | Get-Partition | Where-Object {{ $_.Type -ne 'Reserved' }} | Select-Object -First 1; \
-         if ($part -and $part.DriveLetter -ne '{l}') {{ Set-Partition -DiskNumber $img.Number -PartitionNumber $part.PartitionNumber -NewDriveLetter '{l}' }}",
+         if (-not $img.Attached) {{ Mount-DiskImage -ImagePath '{p}' | Out-Null; }} \
+         $part = $null; \
+         for ($i = 0; $i -lt 20; $i++) {{ \
+           $img = Get-DiskImage -ImagePath '{p}'; \
+           if ($img.Attached -and $null -ne $img.Number) {{ \
+             $part = Get-Disk -Number $img.Number -ErrorAction SilentlyContinue | Get-Partition -ErrorAction SilentlyContinue | Where-Object {{ $_.Type -ne 'Reserved' }} | Select-Object -First 1; \
+             if ($part) {{ break; }} \
+           }} \
+           Start-Sleep -Milliseconds 250; \
+         }} \
+         if (-not $part) {{ throw 'VHDX partition did not appear after attach'; }} \
+         if ($part.DriveLetter -ne '{l}') {{ Set-Partition -DiskNumber $img.Number -PartitionNumber $part.PartitionNumber -NewDriveLetter '{l}'; }}",
         p = escaped,
         l = letter
     );
@@ -235,10 +245,10 @@ fn attach_and_ensure_letter_ps(vhdx_path: &Path, target_letter: char) -> io::Res
         .output()?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("Mount-DiskImage failed: {}", err.trim()),
-        ));
+        return Err(io::Error::other(format!(
+            "Mount-DiskImage failed: {}",
+            err.trim()
+        )));
     }
     Ok(())
 }

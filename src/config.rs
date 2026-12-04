@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AppId {
@@ -56,6 +57,16 @@ impl AppId {
             AppId::Happ => "VPN и прокси",
         }
     }
+
+    pub fn role_title_en(self) -> &'static str {
+        match self {
+            AppId::Antigravity => "AI Agent",
+            AppId::Editor => "Code Editor",
+            AppId::Gemini => "Desktop AI",
+            AppId::Chrome => "Browser",
+            AppId::Happ => "VPN & Proxy",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +88,33 @@ pub struct VibeConfig {
     pub apps: Vec<AppSpec>,
     pub stop_services: Vec<String>,
     pub idle_diet_secs: u64,
+    #[serde(default = "default_theme_accent")]
+    pub theme_accent: String,
+    #[serde(default = "default_surface_style")]
+    pub surface_style: String,
+    #[serde(default = "default_ui_lang")]
+    pub ui_lang: String,
+    #[serde(default)]
+    pub tutorial_seen: bool,
+}
+
+fn default_theme_accent() -> String {
+    "mint".to_string()
+}
+
+fn default_surface_style() -> String {
+    "glass".to_string()
+}
+
+/// Auto-detects Russian vs English from the current Windows UI language so international
+/// GitHub users launch straight into English while Russian systems default to Russian.
+pub fn default_ui_lang() -> String {
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    if (lang_id & 0x03FF) == 0x19 {
+        "ru".to_string()
+    } else {
+        "en".to_string()
+    }
 }
 
 impl VibeConfig {
@@ -91,6 +129,10 @@ impl VibeConfig {
             drive_letter: 'V',
             size_gb: 50,
             idle_diet_secs: 60,
+            theme_accent: default_theme_accent(),
+            surface_style: default_surface_style(),
+            ui_lang: default_ui_lang(),
+            tutorial_seen: false,
             apps: vec![
                 AppSpec {
                     id: AppId::Antigravity,
@@ -169,7 +211,14 @@ impl VibeConfig {
     }
 
     pub fn projects_dir(&self) -> PathBuf {
-        PathBuf::from(format!(r"{}:\projects", self.drive_letter))
+        PathBuf::from(format!(r"{}:\projects", self.drive_letter.to_ascii_uppercase()))
+    }
+
+    pub fn chrome_profile_dir(&self) -> PathBuf {
+        PathBuf::from(format!(
+            r"{}:\chrome-profile",
+            self.drive_letter.to_ascii_uppercase()
+        ))
     }
 
     pub fn restore_state_path() -> PathBuf {

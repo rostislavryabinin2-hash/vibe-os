@@ -1,15 +1,20 @@
 use crate::config::AppId;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
+
+const LLKHF_INJECTED_FLAG: u32 = 0x10;
+static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyEvent {
@@ -124,6 +129,9 @@ fn current_modifiers() -> ModifierSnapshot {
 unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if (kb.flags.0 & LLKHF_INJECTED_FLAG) != 0 {
+            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+        }
         let msg = wparam.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
@@ -136,7 +144,8 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
                 rt.palette_key_held = false;
             }
 
-            // Reset stale Win state if Secure Desktop (Win+L) swallowed the previous key-up
+            // Reset stale Win state ONLY if Secure Desktop (Win+L) swallowed a prior key-up
+            // (detected by a >2s gap since the last Win key event, not continuous auto-repeat).
             if is_down && is_win_vk(kb.vkCode) {
                 if let Some(t) = rt.win_pressed_at
                     && t.elapsed() > Duration::from_secs(2)
@@ -160,7 +169,7 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
                     return LRESULT(1);
                 }
                 (rt.callback)(ev);
-                // Swallow Alt+1..4 so Chrome/Antigravity don't also process tab switches
+                // Swallow Alt+1..5 so Chrome/Antigravity don't also process tab switches
                 if matches!(ev, HotkeyEvent::FocusApp(_)) {
                     return LRESULT(1);
                 }
@@ -205,6 +214,7 @@ pub fn spawn_global_hooks(callback: impl Fn(HotkeyEvent) + Send + 'static) {
     std::thread::Builder::new()
         .name("vibe-global-hooks".into())
         .spawn(|| unsafe {
+            HOOK_THREAD_ID.store(GetCurrentThreadId(), Ordering::SeqCst);
             let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), None, 0);
             let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0);
             let mut msg = MSG::default();
@@ -219,8 +229,19 @@ pub fn spawn_global_hooks(callback: impl Fn(HotkeyEvent) + Send + 'static) {
             if let Ok(h) = ms {
                 let _ = UnhookWindowsHookEx(h);
             }
+            HOOK_THREAD_ID.store(0, Ordering::SeqCst);
         })
         .ok();
+}
+
+/// Posts `WM_QUIT` to the hook message loop so `UnhookWindowsHookEx` runs cleanly on exit.
+pub fn stop_global_hooks() {
+    let tid = HOOK_THREAD_ID.swap(0, Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 #[cfg(test)]

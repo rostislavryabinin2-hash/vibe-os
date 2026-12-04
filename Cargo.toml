@@ -26,6 +26,7 @@ wgpu = { version = "30.0", default-features = false, features = ["dx12", "wgsl"]
 glyphon = "0.12"
 windows = { version = "0.101", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

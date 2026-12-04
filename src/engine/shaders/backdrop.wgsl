@@ -1,8 +1,9 @@
 struct BackdropUniforms {
     resolution: vec2<f32>,
     pointer: vec2<f32>,
+    base_color: vec4<f32>,
     accent: vec4<f32>,
-    params: vec4<f32>, // x = style_id (0=Orbit, 1=Monolith, 2=Spine), y = focus_dim, z = pulse, w = unused
+    params: vec4<f32>, // x = surface_style (0=glass, 1=solid, 2=soft)
 };
 
 @group(0) @binding(0)
@@ -23,77 +24,70 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
     return out;
 }
 
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let clamped = max(c, vec3<f32>(0.0));
+    let lo = clamped / 12.92;
+    let hi = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, clamped <= vec3<f32>(0.04045));
+}
+
+fn hash12(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let px = in.uv * u.resolution;
+    let aspect = u.resolution.x / max(u.resolution.y, 1.0);
+    let p = vec2<f32>((in.uv.x - 0.5) * aspect, in.uv.y - 0.5);
+    let ptr = vec2<f32>((u.pointer.x - 0.5) * aspect, u.pointer.y - 0.5);
     let style = i32(round(u.params.x));
-    let ptr_px = u.pointer * u.resolution;
-    let dist_ptr = length(px - ptr_px);
 
-    if (style == 0) {
-        // CONCEPT 1: ORBIT COCKPIT — deep obsidian field, polar telemetry rings, subtle cursor light
-        let center = u.resolution * vec2<f32>(0.42, 0.54);
-        let d_center = length(px - center);
+    // Work in perceptual sRGB space, then encode to linear at output for Bgra8UnormSrgb swapchain.
+    var col = u.base_color.rgb;
 
-        var col = vec3<f32>(0.028, 0.033, 0.046);
-        let rad_grad = exp(-d_center * 0.0016);
-        col += vec3<f32>(0.025, 0.036, 0.055) * rad_grad;
+    // Architectural studio lighting: crisp, modern OLED obsidian with restrained directional glow
+    let top_right_light = exp(-dot(p - vec2<f32>(0.62, -0.44), p - vec2<f32>(0.62, -0.44)) * 1.45);
+    let bottom_left_fill = exp(-dot(p - vec2<f32>(-0.70, 0.52), p - vec2<f32>(-0.70, 0.52)) * 1.6);
 
-        // Polar concentric guide rings
-        let r1 = abs(d_center - 190.0);
-        let r2 = abs(d_center - 310.0);
-        let r3 = abs(d_center - 445.0);
-        let ring_line = smoothstep(1.3, 0.0, r1) * 0.14
-                      + smoothstep(1.2, 0.0, r2) * 0.10
-                      + smoothstep(1.2, 0.0, r3) * 0.06;
-        col += vec3<f32>(0.42, 0.62, 0.85) * ring_line;
+    // Subtle micro-dot studio matrix revealed softly near light sources & pointer (modern hardware feel, zero grid lines)
+    let dot_step = 28.0;
+    let cell = fract(px / dot_step) - 0.5;
+    let dot_dist = length(cell * dot_step);
+    let micro_dot = 1.0 - smoothstep(0.55, 1.25, dot_dist);
 
-        // Subtle crosshair axes through orbit center
-        let ax = smoothstep(1.0, 0.0, abs(px.x - center.x)) * smoothstep(500.0, 120.0, abs(px.y - center.y));
-        let ay = smoothstep(1.0, 0.0, abs(px.y - center.y)) * smoothstep(520.0, 120.0, abs(px.x - center.x));
-        col += vec3<f32>(0.25, 0.35, 0.48) * (ax + ay) * 0.08;
+    let ptr_dist = length(p - ptr);
+    let ptr_reveal = exp(-ptr_dist * 3.8);
 
-        // Reactive soft cursor illumination
-        let ptr_glow = exp(-dist_ptr * 0.0045) * 0.12;
-        col += u.accent.rgb * ptr_glow;
-
-        return vec4<f32>(col, 1.0);
-    } else if (style == 1) {
-        // CONCEPT 2: MONOLITH DECK — Teenage Engineering / Dieter Rams tactical instrument surface
-        var col = vec3<f32>(0.070, 0.072, 0.076);
-
-        // Crisp 40px architectural dot-matrix / hairlines
-        let cell = px % vec2<f32>(40.0, 40.0);
-        let dot_d = length(cell - vec2<f32>(0.5, 0.5));
-        let dot_mask = smoothstep(1.4, 0.4, dot_d) * 0.12;
-        col += vec3<f32>(0.55, 0.56, 0.58) * dot_mask;
-
-        // Major 200px structural lines
-        let major_x = smoothstep(1.0, 0.0, abs((px.x % 200.0) - 0.5));
-        let major_y = smoothstep(1.0, 0.0, abs((px.y % 200.0) - 0.5));
-        col += vec3<f32>(0.26, 0.27, 0.29) * max(major_x, major_y) * 0.16;
-
-        // Subtle warm highlight under pointer (restrained, no neon slop)
-        let ptr_spot = exp(-dist_ptr * 0.0065) * 0.045;
-        col += u.accent.rgb * ptr_spot;
-
-        return vec4<f32>(col, 1.0);
+    if (style == 1) {
+        // Solid: pure Swiss matte obsidian monolith
+        col += u.accent.rgb * (top_right_light * 0.035);
+        col += vec3<f32>(0.012, 0.014, 0.018) * (1.0 - in.uv.y);
+    } else if (style == 2) {
+        // Soft tint: deep velvety tonal wash of active palette
+        col = mix(col, u.accent.rgb * 0.24, 0.22 * (1.0 - in.uv.y * 0.7));
+        col += u.accent.rgb * (top_right_light * 0.14 + bottom_left_fill * 0.06);
+        col += u.accent.rgb * micro_dot * (0.018 + ptr_reveal * 0.055);
     } else {
-        // CONCEPT 3: KINETIC SPINE — architectural slate minimalism with crisp left rail depth
-        var col = vec3<f32>(0.042, 0.048, 0.058);
-
-        // Subtle horizontal drafting strata
-        let band = smoothstep(1.0, 0.0, abs((px.y % 72.0) - 0.5));
-        col += vec3<f32>(0.22, 0.28, 0.34) * band * 0.08;
-
-        // Spine rail ambient wash on left edge
-        let rail_glow = exp(-max(px.x - 110.0, 0.0) * 0.0045) * 0.06;
-        col += u.accent.rgb * rail_glow;
-
-        // Subtle cursor sheen
-        let ptr_glow = exp(-dist_ptr * 0.005) * 0.07;
-        col += u.accent.rgb * ptr_glow;
-
-        return vec4<f32>(col, 1.0);
+        // Glass (default): ultra-deep obsidian + crisp directional studio light + reactive micro-dots
+        col += u.accent.rgb * (top_right_light * 0.11 + bottom_left_fill * 0.035);
+        col += vec3<f32>(0.025, 0.030, 0.038) * exp(-dot(p - vec2<f32>(0.0, -0.55), p - vec2<f32>(0.0, -0.55)) * 2.2);
+        let dot_strength = 0.022 + top_right_light * 0.032 + ptr_reveal * 0.075;
+        col += mix(vec3<f32>(0.72, 0.78, 0.85), u.accent.rgb, 0.55) * micro_dot * dot_strength;
     }
+
+    // Subtle pointer ambient aura
+    col += u.accent.rgb * ptr_reveal * 0.032;
+
+    // Clean studio vignette
+    let vig = 1.0 - smoothstep(0.55, 1.35, length(p));
+    col *= (0.86 + 0.14 * vig);
+
+    // Fine 1-LSB dithering to eliminate banding on deep OLED blacks
+    let grain = (hash12(px) - 0.5) / 255.0;
+    col = clamp(col + vec3<f32>(grain), vec3<f32>(0.0), vec3<f32>(1.0));
+
+    return vec4<f32>(srgb_to_linear(col), 1.0);
 }

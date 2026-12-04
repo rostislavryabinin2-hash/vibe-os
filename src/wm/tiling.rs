@@ -2,16 +2,19 @@ use crate::config::{AppId, VibeConfig};
 use crate::sys::installer::{active_variant_for_spec, resolve_installed_exe};
 use std::collections::HashMap;
 use std::io;
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP,
-    IsIconic, IsWindow, IsWindowVisible, SW_MINIMIZE, SW_RESTORE, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
+    EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, SW_MINIMIZE,
+    SW_RESTORE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -91,23 +94,24 @@ pub fn compute_layout_rects(
             ]
         }
         LayoutPreset::Split5050(left, right) => {
-            let half_w = (usable_w - gap_px) / 2;
+            let left_w = (usable_w - gap_px) / 2;
+            let right_w = usable_w - gap_px - left_w;
             vec![
                 (
                     left,
                     Rect {
                         x: usable_x,
                         y: usable_y,
-                        w: half_w,
+                        w: left_w,
                         h: usable_h,
                     },
                 ),
                 (
                     right,
                     Rect {
-                        x: usable_x + half_w + gap_px,
+                        x: usable_x + left_w + gap_px,
                         y: usable_y,
-                        w: half_w,
+                        w: right_w,
                         h: usable_h,
                     },
                 ),
@@ -266,17 +270,28 @@ pub fn launch_app(cfg: &VibeConfig, id: AppId, extra_arg: Option<&str>) -> io::R
                 }
             });
         let exe_str = exe_path.to_string_lossy().to_string();
+        let quoted = format!("/K \"{}\"", exe_str.replace('"', ""));
         Command::new("cmd")
-            .args(["/K", &exe_str])
+            .raw_arg(quoted)
             .current_dir(cwd)
             .spawn()?;
         return Ok(());
     }
 
     let mut cmd = Command::new(&exe_path);
+    let drive_root = Path::new(&format!("{}:\\", cfg.drive_letter.to_ascii_uppercase())).exists();
     if id != AppId::Chrome || variant.supports_chromium_profile {
         for arg in &spec.args {
-            cmd.arg(arg);
+            // Only pass `--user-data-dir=V:\...` when the target VHDX drive is actually mounted!
+            if arg.to_ascii_lowercase().starts_with("--user-data-dir=") {
+                if drive_root {
+                    let profile_dir = cfg.chrome_profile_dir();
+                    let _ = std::fs::create_dir_all(&profile_dir);
+                    cmd.arg(format!("--user-data-dir={}", profile_dir.display()));
+                }
+            } else {
+                cmd.arg(arg);
+            }
         }
     }
     if let Some(extra) = extra_arg {
@@ -303,7 +318,19 @@ pub fn snap_hwnd_to_rect(hwnd_raw: isize, rect: Rect) -> bool {
             SWP_SHOWWINDOW,
         )
         .is_ok();
+
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if fg.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, None)
+        };
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
         let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
         ok
     }
 }
@@ -327,12 +354,37 @@ pub fn apply_layout(cfg: &VibeConfig, preset: LayoutPreset, screen: Rect) -> io:
         LayoutPreset::DesktopHome => (0, 0),
     };
     let slots = compute_layout_rects(preset, screen, inset_top, gap);
+    let mut pending_snap: Vec<(AppId, Rect)> = Vec::new();
     for (app_id, rect) in slots {
         if let Some(hwnd) = find_app_hwnd(cfg, app_id) {
             snap_hwnd_to_rect(hwnd, rect);
         } else {
             launch_app(cfg, app_id, None)?;
+            pending_snap.push((app_id, rect));
         }
+    }
+    if !pending_snap.is_empty() {
+        let cfg_clone = cfg.clone();
+        std::thread::Builder::new()
+            .name("vibe-tile-wait".into())
+            .spawn(move || {
+                let mut remaining = pending_snap;
+                for _ in 0..20 {
+                    std::thread::sleep(Duration::from_millis(200));
+                    remaining.retain(|(id, rect)| {
+                        if let Some(hwnd) = find_app_hwnd(&cfg_clone, *id) {
+                            snap_hwnd_to_rect(hwnd, *rect);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    if remaining.is_empty() {
+                        break;
+                    }
+                }
+            })
+            .ok();
     }
     Ok(())
 }

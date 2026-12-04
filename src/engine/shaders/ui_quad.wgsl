@@ -8,10 +8,10 @@ var<uniform> screen: ScreenUniform;
 
 struct QuadIn {
     @location(0) rect: vec4<f32>,         // x, y, w, h in pixels
-    @location(1) color: vec4<f32>,        // fill rgba
-    @location(2) border_color: vec4<f32>, // border rgba
+    @location(1) color: vec4<f32>,        // fill rgba (in perceptual sRGB)
+    @location(2) border_color: vec4<f32>, // border rgba (in perceptual sRGB)
     @location(3) style: vec4<f32>,        // x = radius_px, y = border_px, z = glow_px, w = kind (0=box, 1=ring_arc)
-    @location(4) extra: vec4<f32>,        // x = arc_fraction (0..1), y = ring_thickness_px, z = unused, w = unused
+    @location(4) extra: vec4<f32>,        // x = arc_fraction, y = ring_thickness, z = glass_sheen (0..1), w = unused
 };
 
 struct VsOut {
@@ -23,6 +23,13 @@ struct VsOut {
     @location(4) style: vec4<f32>,
     @location(5) extra: vec4<f32>,
 };
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let clamped = max(c, vec3<f32>(0.0));
+    let lo = clamped / 12.92;
+    let hi = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, clamped <= vec3<f32>(0.04045));
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) v_idx: u32, inst: QuadIn) -> VsOut {
@@ -65,7 +72,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let kind = i32(round(in.style.w));
 
     if (kind == 1) {
-        // Telemetry ring / progress arc
         let radius = min(in.half_size.x, in.half_size.y) - in.extra.y * 0.5 - 1.0;
         let thick = max(in.extra.y, 2.0) * 0.5;
         let d_ring = abs(length(in.local_px) - radius) - thick;
@@ -73,22 +79,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (ring_aa <= 0.001) {
             discard;
         }
-
-        // Angle starting at 12 o'clock going clockwise [0..1]
         let angle = atan2(in.local_px.x, -in.local_px.y);
         let norm_angle = select(angle, angle + 6.2831853, angle < 0.0) / 6.2831853;
         let frac = clamp(in.extra.x, 0.0, 1.0);
         let in_arc = step(norm_angle, frac);
-
-        let track_col = in.border_color;
-        let fill_col = in.color;
-        let chosen = mix(track_col, fill_col, in_arc);
-        return vec4<f32>(chosen.rgb, chosen.a * ring_aa);
+        let chosen = mix(in.border_color, in.color, in_arc);
+        return vec4<f32>(srgb_to_linear(chosen.rgb), chosen.a * ring_aa);
     }
 
-    // Rounded box SDF
     let d = sd_rounded_box(in.local_px, in.half_size, in.style.x);
-    let aa = 1.0;
+    let aa = 0.85;
 
     let fill_mask = 1.0 - smoothstep(-aa, aa, d);
     let border_w = in.style.y;
@@ -98,24 +98,38 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         border_w > 0.05
     );
 
-    // Subtle outer glow
+    // Modern 2026 dark smoked-glass finish: NO 2010 glossy top gradient!
+    // Only a razor-thin 1px specular top rim + ultra-subtle depth tone.
+    var base_srgb = in.color.rgb;
+    let glass = in.extra.z;
+    if (glass > 0.01 && fill_mask > 0.001) {
+        let top_px = in.local_px.y + in.half_size.y;
+        let top_hairline = smoothstep(1.6, 0.0, top_px) * 0.11 * glass;
+        let norm_y = clamp(top_px / max(in.half_size.y * 2.0, 1.0), 0.0, 1.0);
+        let subtle_depth = (1.0 - norm_y) * 0.016 * glass;
+        base_srgb = clamp(base_srgb + vec3<f32>(top_hairline + subtle_depth), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+
     let glow_px = in.style.z;
     var glow_alpha = 0.0;
     if (glow_px > 0.5 && d > 0.0) {
-        glow_alpha = exp(-d / (glow_px * 0.42)) * 0.32 * in.border_color.a;
+        glow_alpha = exp(-d / (glow_px * 0.42)) * 0.24 * in.border_color.a;
     }
 
-    var out_rgb = in.color.rgb * fill_mask * in.color.a;
+    let fill_lin = srgb_to_linear(base_srgb);
+    let border_lin = srgb_to_linear(in.border_color.rgb);
+
+    var out_rgb = fill_lin * fill_mask * in.color.a;
     var out_a = fill_mask * in.color.a;
 
     if (border_mask > 0.001 && in.border_color.a > 0.001) {
         let ba = border_mask * in.border_color.a;
-        out_rgb = mix(out_rgb, in.border_color.rgb * ba, border_mask);
+        out_rgb = mix(out_rgb, border_lin * ba, border_mask);
         out_a = max(out_a, ba);
     }
 
     if (glow_alpha > 0.001) {
-        out_rgb += in.border_color.rgb * glow_alpha;
+        out_rgb += border_lin * glow_alpha;
         out_a = max(out_a, glow_alpha);
     }
 

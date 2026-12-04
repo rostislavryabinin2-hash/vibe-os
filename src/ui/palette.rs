@@ -1,7 +1,9 @@
 use std::fs;
+use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -86,35 +88,72 @@ pub fn run_micro_terminal_command(cmd: &str, cwd: &Path) -> Vec<String> {
         Path::new("C:\\")
     };
     let utf8_cmd = format!("chcp 65001 >nul & {}", cmd);
-    let output = Command::new("cmd")
+    let mut child = match Command::new("cmd")
         .arg("/C")
         .arg(utf8_cmd)
         .current_dir(effective_cwd)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
-        .output();
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return vec![format!("Ошибка запуска: {}", e)],
+    };
 
-    match output {
-        Ok(out) => {
-            let mut lines = Vec::new();
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            for line in stdout.lines().chain(stderr.lines()) {
-                let clean = line.trim_end();
-                if !clean.is_empty() {
-                    lines.push(clean.to_string());
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    timed_out = true;
+                    break None;
                 }
-                if lines.len() >= 14 {
-                    break;
-                }
+                std::thread::sleep(Duration::from_millis(40));
             }
-            if lines.is_empty() {
-                lines.push(format!("Выполнено (код {})", out.status.code().unwrap_or(0)));
-            }
-            lines
+            Err(_) => break None,
         }
-        Err(e) => vec![format!("Ошибка запуска: {}", e)],
+    };
+
+    let mut out_bytes = Vec::new();
+    let mut err_bytes = Vec::new();
+    if let Some(mut s) = child.stdout.take() {
+        let _ = s.read_to_end(&mut out_bytes);
     }
+    if let Some(mut s) = child.stderr.take() {
+        let _ = s.read_to_end(&mut err_bytes);
+    }
+
+    let stdout_lines: Vec<String> = String::from_utf8_lossy(&out_bytes)
+        .lines()
+        .map(|l| l.trim_end().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let stderr_lines: Vec<String> = String::from_utf8_lossy(&err_bytes)
+        .lines()
+        .map(|l| l.trim_end().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    let mut lines = Vec::new();
+    let out_budget = if stderr_lines.is_empty() { 13 } else { 9 };
+    lines.extend(stdout_lines.into_iter().take(out_budget));
+    lines.extend(stderr_lines.into_iter().take(13usize.saturating_sub(lines.len())));
+
+    if timed_out {
+        lines.push("Прервано по таймауту (12 с)".to_string());
+    } else if lines.is_empty() {
+        lines.push(format!(
+            "Выполнено (код {})",
+            status.and_then(|s| s.code()).unwrap_or(0)
+        ));
+    }
+    lines
 }
 
 #[cfg(test)]

@@ -42,6 +42,7 @@ pub struct DevToolSpec {
     pub key: &'static str,
     pub title: &'static str,
     pub subtitle: &'static str,
+    pub subtitle_en: &'static str,
     pub winget_id: &'static str,
     pub official_host: &'static str,
     pub check_binaries: &'static [&'static str],
@@ -329,7 +330,7 @@ const VPN_VARIANTS: &[AppVariant] = &[
         slot: AppId::Happ,
         title: "Hiddify",
         description: "Универсальный кроссплатформенный прокси-клиент",
-        winget_id: "Hiddify.Next",
+        winget_id: "Hiddify.HiddifyNext",
         official_host: "hiddify.com",
         direct_installer_url: None,
         official_page_url: "https://hiddify.com/",
@@ -370,6 +371,7 @@ pub const DEV_TOOLS: &[DevToolSpec] = &[
         key: "git",
         title: "Git",
         subtitle: "Система контроля версий",
+        subtitle_en: "Distributed version control",
         winget_id: "Git.Git",
         official_host: "git-scm.com",
         check_binaries: &["git.exe"],
@@ -378,6 +380,7 @@ pub const DEV_TOOLS: &[DevToolSpec] = &[
         key: "gh",
         title: "GitHub CLI",
         subtitle: "Репозитории и релизы из консоли",
+        subtitle_en: "Repos, PRs & releases from terminal",
         winget_id: "GitHub.cli",
         official_host: "cli.github.com",
         check_binaries: &["gh.exe"],
@@ -386,6 +389,7 @@ pub const DEV_TOOLS: &[DevToolSpec] = &[
         key: "node",
         title: "Node.js LTS",
         subtitle: "JavaScript / TypeScript среда и npm",
+        subtitle_en: "JavaScript / TypeScript runtime & npm",
         winget_id: "OpenJS.NodeJS.LTS",
         official_host: "nodejs.org",
         check_binaries: &["node.exe"],
@@ -394,6 +398,7 @@ pub const DEV_TOOLS: &[DevToolSpec] = &[
         key: "bun",
         title: "Bun",
         subtitle: "Сверхбыстрый JS-рантайм и пакетник",
+        subtitle_en: "All-in-one fast JS runtime & bundler",
         winget_id: "Oven-sh.Bun",
         official_host: "bun.sh",
         check_binaries: &["bun.exe"],
@@ -402,6 +407,7 @@ pub const DEV_TOOLS: &[DevToolSpec] = &[
         key: "uv",
         title: "uv (Python)",
         subtitle: "Мгновенный менеджер Python и venv",
+        subtitle_en: "Ultra-fast Python package & venv manager",
         winget_id: "astral-sh.uv",
         official_host: "docs.astral.sh/uv",
         check_binaries: &["uv.exe"],
@@ -410,6 +416,7 @@ pub const DEV_TOOLS: &[DevToolSpec] = &[
         key: "rustup",
         title: "Rust",
         subtitle: "Компилятор rustc и cargo",
+        subtitle_en: "rustc compiler & cargo toolchain",
         winget_id: "Rustlang.Rustup",
         official_host: "rustup.rs",
         check_binaries: &["rustc.exe", "rustup.exe"],
@@ -418,6 +425,7 @@ pub const DEV_TOOLS: &[DevToolSpec] = &[
         key: "ollama",
         title: "Ollama",
         subtitle: "Запуск локальных ИИ-моделей в фоне",
+        subtitle_en: "Run local LLMs in the background",
         winget_id: "Ollama.Ollama",
         official_host: "ollama.com",
         check_binaries: &["ollama.exe"],
@@ -426,6 +434,7 @@ pub const DEV_TOOLS: &[DevToolSpec] = &[
         key: "terminal",
         title: "Windows Terminal",
         subtitle: "Быстрый GPU-терминал с вкладками",
+        subtitle_en: "GPU-accelerated tabbed terminal",
         winget_id: "Microsoft.WindowsTerminal",
         official_host: "github.com/microsoft/terminal",
         check_binaries: &["wt.exe"],
@@ -434,6 +443,7 @@ pub const DEV_TOOLS: &[DevToolSpec] = &[
         key: "figma",
         title: "Figma",
         subtitle: "Интерфейсы и макеты дизайна",
+        subtitle_en: "Interface & product design app",
         winget_id: "Figma.Figma",
         official_host: "figma.com",
         check_binaries: &["Figma.exe"],
@@ -442,6 +452,7 @@ pub const DEV_TOOLS: &[DevToolSpec] = &[
         key: "bruno",
         title: "Bruno API",
         subtitle: "Лёгкий локальный клиент вместо Postman",
+        subtitle_en: "Fast local API client (Postman alt)",
         winget_id: "Bruno.Bruno",
         official_host: "usebruno.com",
         check_binaries: &["Bruno.exe"],
@@ -526,6 +537,7 @@ fn find_pycharm_exe() -> Option<PathBuf> {
     let bases = [
         PathBuf::from(format!(r"{}\JetBrains", pf)),
         PathBuf::from(format!(r"{}\Programs", local)),
+        PathBuf::from(format!(r"{}\JetBrains\Toolbox\apps", local)),
     ];
     for base in bases {
         let Ok(rd) = std::fs::read_dir(base) else {
@@ -689,14 +701,24 @@ pub fn resolve_installed_exe(spec: &AppSpec) -> Option<PathBuf> {
     if let Some(found) = resolve_variant_exe(variant) {
         return Some(found);
     }
-    if spec.exe_path.is_file()
-        && spec
+    if spec.exe_path.is_file() {
+        let stem = variant
+            .exe_name
+            .strip_suffix(".exe")
+            .unwrap_or(variant.exe_name);
+        let cmd_name = format!("{}.cmd", stem);
+        if spec
             .exe_path
             .file_name()
-            .map(|f| f.to_string_lossy().eq_ignore_ascii_case(variant.exe_name))
+            .map(|f| {
+                let s = f.to_string_lossy();
+                s.eq_ignore_ascii_case(variant.exe_name)
+                    || (variant.is_cli && s.eq_ignore_ascii_case(&cmd_name))
+            })
             .unwrap_or(false)
-    {
-        return Some(spec.exe_path.clone());
+        {
+            return Some(spec.exe_path.clone());
+        }
     }
     None
 }
@@ -708,6 +730,13 @@ pub fn is_dev_tool_installed(tool: &DevToolSpec) -> bool {
     let user = std::env::var("USERPROFILE").unwrap_or_default();
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let winget_links = PathBuf::from(format!(r"{}\Microsoft\WinGet\Links", local));
+
+    for bin in tool.check_binaries {
+        if winget_links.join(bin).is_file() {
+            return true;
+        }
+    }
 
     let extra: Vec<PathBuf> = match tool.key {
         "git" => vec![PathBuf::from(format!(r"{}\Git\cmd\git.exe", pf))],
@@ -735,18 +764,27 @@ pub fn is_dev_tool_installed(tool: &DevToolSpec) -> bool {
     extra.into_iter().any(|p| p.is_file())
 }
 
-fn download_and_run_direct_installer(url: &str, file_name: &str) -> Result<String, String> {
+fn download_and_run_direct_installer(
+    variant_key: &str,
+    url: &str,
+    file_name: &str,
+) -> Result<String, String> {
     let dest = std::env::temp_dir().join(file_name);
     let dest_str = dest.to_string_lossy().replace('\'', "''");
     let url_esc = url.replace('\'', "''");
+
+    let arg_list = match variant_key {
+        "chrome" => "'/silent','/install'",
+        _ => "'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'",
+    };
 
     let ps = format!(
         "$ErrorActionPreference='Stop'; \
          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
          Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing; \
-         $p = Start-Process -FilePath '{}' -ArgumentList '/silent','/install','/S' -Wait -PassThru; \
+         $p = Start-Process -FilePath '{}' -ArgumentList {} -Wait -PassThru; \
          exit $p.ExitCode",
-        url_esc, dest_str, dest_str
+        url_esc, dest_str, dest_str, arg_list
     );
 
     let out = Command::new("powershell")
@@ -779,7 +817,14 @@ pub fn install_winget_package(winget_id: &str) -> Result<String, String> {
         .output()
         .map_err(|e| format!("Ошибка запуска winget: {}", e))?;
 
-    if out.status.success() {
+    let code = out.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    // 0x8A15002B (-1978335189) = PACKAGE_ALREADY_INSTALLED; 0x8A150014 (-1978335212) = NO_APPLICABLE_UPDATE
+    let already_ok = code == -1978335189
+        || code == -1978335212
+        || stdout.contains("already installed");
+
+    if out.status.success() || already_ok {
         Ok(format!("Установлено через winget ({})", winget_id))
     } else {
         Err(format!("Не удалось установить {} через winget", winget_id))
@@ -796,7 +841,7 @@ pub fn install_variant_silently(variant_key: &str) -> Result<String, String> {
 
     if let Some(url) = variant.direct_installer_url {
         let fname = format!("vibe_setup_{}.exe", variant.key);
-        return download_and_run_direct_installer(url, &fname);
+        return download_and_run_direct_installer(variant.key, url, &fname);
     }
 
     Err(format!(
@@ -876,7 +921,7 @@ mod tests {
             .map(|v| v.winget_id)
             .collect();
         assert!(vpn_ids.contains(&"Happ.Happ"));
-        assert!(vpn_ids.contains(&"Hiddify.Next"));
+        assert!(vpn_ids.contains(&"Hiddify.HiddifyNext"));
         assert!(vpn_ids.contains(&"2dust.v2rayN"));
         assert!(vpn_ids.contains(&"AmneziaVPN.AmneziaVPN"));
 
