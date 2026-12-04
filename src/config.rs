@@ -194,7 +194,6 @@ impl VibeConfig {
                 "WSearch".to_string(),
                 "SysMain".to_string(),
                 "DiagTrack".to_string(),
-                "Spooler".to_string(),
                 "MapsBroker".to_string(),
                 "WerSvc".to_string(),
                 "TabletInputService".to_string(),

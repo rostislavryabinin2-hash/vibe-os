@@ -655,6 +655,18 @@ impl VibeOsApp {
                 self.persist_config();
                 self.dirty = true;
             }
+            SpineAction::OpenWifiSettings => {
+                unsafe {
+                    let _ = ShellExecuteW(
+                        None,
+                        w!("open"),
+                        w!("ms-settings:network-wifi"),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
+            }
             SpineAction::SplitAgyChrome => {
                 self.apply_split(LayoutPreset::Split6535(AppId::Antigravity, AppId::Chrome));
             }
@@ -754,6 +766,8 @@ impl VibeOsApp {
         self.state.vibe_os_ram_mb = snap.vibe_os_ram_mb;
         self.state.volume_pct = snap.volume_pct;
         self.state.muted = snap.muted;
+        self.state.battery_pct = snap.battery_pct;
+        self.state.battery_charging = snap.battery_charging;
         self.state.lang = snap.layout_lang;
         self.state.net_online = snap.net_online;
         self.state.happ_connected = snap.happ_active;
@@ -961,20 +975,39 @@ impl ApplicationHandler<UserEvent> for VibeOsApp {
                 if !self.state.palette_open
                     && !self.state.settings_open
                     && !self.state.tutorial_open
-                    && self.shell.hovered == Some(SpineAction::ToggleMute)
                 {
                     let dy = match delta {
                         MouseScrollDelta::LineDelta(_, y) => y,
                         MouseScrollDelta::PixelDelta(p) => p.y as f32 / 24.0,
                     };
                     if dy.abs() > 0.01 {
-                        let cur = self.state.volume_pct.unwrap_or(50) as i32;
-                        let next = (cur + if dy > 0.0 { 5 } else { -5 }).clamp(0, 100) as u8;
-                        if set_master_volume(next) {
-                            self.state.volume_pct = Some(next);
-                            self.dirty = true;
-                            if let Some(r) = &self.renderer {
-                                r.window().request_redraw();
+                        if self.shell.hovered == Some(SpineAction::ToggleMute) {
+                            let cur = self.state.volume_pct.unwrap_or(50) as i32;
+                            let next = (cur + if dy > 0.0 { 5 } else { -5 }).clamp(0, 100) as u8;
+                            if set_master_volume(next) {
+                                self.state.volume_pct = Some(next);
+                                self.dirty = true;
+                                if let Some(r) = &self.renderer {
+                                    r.window().request_redraw();
+                                }
+                            }
+                        } else if let Some(r) = &self.renderer {
+                            let vp = r.viewport_size();
+                            let proj_rect = CleanSpineShell::projects_panel_rect(vp);
+                            if proj_rect.contains(self.pointer[0], self.pointer[1]) {
+                                let (cols, max_rows) = CleanSpineShell::projects_grid_metrics(vp);
+                                let total_rows = self.state.projects.len().div_ceil(cols);
+                                let max_scroll = total_rows.saturating_sub(max_rows);
+                                let next_row = if dy < 0.0 {
+                                    (self.state.project_scroll_row + 1).min(max_scroll)
+                                } else {
+                                    self.state.project_scroll_row.saturating_sub(1)
+                                };
+                                if next_row != self.state.project_scroll_row {
+                                    self.state.project_scroll_row = next_row;
+                                    self.dirty = true;
+                                    r.window().request_redraw();
+                                }
                             }
                         }
                     }
@@ -1199,14 +1232,23 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let safe_mode = args.iter().any(|a| a == "--safe" || a == "--demo");
     let windowed = args.iter().any(|a| a == "--windowed");
-    let want_live = !safe_mode;
+    let has_watchdog = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("vibe-watchdog.exe").is_file()))
+        .unwrap_or(false);
+    let want_live = !safe_mode && has_watchdog;
 
     let mut startup_notice: Option<String> = None;
-    if want_live && !is_elevated() {
+    if !safe_mode && !has_watchdog {
+        startup_notice = Some(
+            "Safe Mode: vibe-watchdog.exe not found next to vibe-os.exe — extract the full zip for Live Mode"
+                .into(),
+        );
+    } else if want_live && !is_elevated() {
         if relaunch_elevated() {
             return;
         }
-        startup_notice = Some("Запущен Safe Mode: права администратора (UAC) не получены".into());
+        startup_notice = Some("Safe Mode: UAC elevation declined (Explorer kept running)".into());
     }
 
     let Some(_instance_guard) = acquire_single_instance_mutex() else {

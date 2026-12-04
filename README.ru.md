@@ -1,7 +1,8 @@
 # VibeOS
 
-[English](README.md) | **Русский**
+[English](README.md) | **Русский** | [Безопасность и прозрачность](SECURITY.md)
 
+[![CI](https://img.shields.io/github/actions/workflow/status/rostislavryabinin2-hash/vibe-os/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/rostislavryabinin2-hash/vibe-os/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/rostislavryabinin2-hash/vibe-os?style=flat-square&color=4ce0b3)](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4ce0b3?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4d94ff?style=flat-square)](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest)
@@ -10,28 +11,42 @@
 
 Создана для разработчиков на ноутбуках с **8 ГБ ОЗУ**, которым нужна чистая, быстрая среда под ИИ-разработку без фонового мусора Windows.
 
-![VibeOS OLED Desktop](assets/desktop-ru.png)
+![VibeOS Демо](assets/demo.gif)
 
 <p align="center">
-  <img src="assets/settings-appearance-en.png" width="49%" alt="VibeOS Внешний вид: 6 палитр, 3 материала, EN/RU" />
-  <img src="assets/settings-apps-en.png" width="49%" alt="VibeOS Приложения: 5 ролей и установка в 1 клик" />
+  <img src="assets/desktop-ru.png" width="100%" alt="VibeOS OLED рабочий стол" />
+</p>
+<p align="center">
+  <img src="assets/settings-appearance-ru.png" width="49%" alt="VibeOS Внешний вид: 6 палитр, 3 материала, Русский / English" />
+  <img src="assets/settings-apps-ru.png" width="49%" alt="VibeOS Приложения: 5 ролей и установка в 1 клик" />
 </p>
 
 ---
 
 ## Быстрый старт за 10 секунд (без риска для Windows)
 
-1. Скачай архив **`VibeOS-v0.5.1-win64.zip`** из [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) и распакуй в любую папку.
-2. Запусти **`Start-SafeMode.bat`** — полная проверка интерфейса, тем, палитры команд и 1-клик установщика **без прав админа и без отключения `explorer.exe`**.
-3. Для максимальной экономии ОЗУ запусти **`Start-VibeOS.bat`** — смонтирует отдельный **50 ГБ диск `V:` (VHDX)**, поднимет сторожевой процесс `vibe-watchdog.exe`, уберёт фоновый мусор Windows и включит **EcoQoS RAM-диетчик**.
+1. Скачай архив **`VibeOS-v0.5.2-win64.zip`** (и при желании `SHA256SUMS.txt`) из [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) и распакуй в любую папку.
+2. Запусти **`Start-SafeMode.bat`** — полная проверка интерфейса, 6 тем, палитры команд и 1-клик установщика **без прав админа и без отключения `explorer.exe`**.
+3. Для максимальной экономии ОЗУ запусти **`Start-VibeOS.bat`** — смонтирует отдельный **50 ГБ диск `V:` (VHDX)**, поднимет сторожевой процесс `vibe-watchdog.exe`, поставит на паузу 6 лишних фоновых служб Windows и включит **EcoQoS RAM-диетчик**.
 4. Кнопка **«В Windows»** или хоткей **`Ctrl+Alt+Shift+Backspace`** в любой момент вернут обычный рабочий стол. На крайний случай в архиве лежит **`Restore-Windows.bat`**.
+
+---
+
+## Прозрачность, SmartScreen и безопасность
+
+VibeOS — независимый open-source проект без платного EV-сертификата подписи, поэтому Windows SmartScreen может показать предупреждение при первом запуске.
+
+- **Прозрачная сборка в CI:** начиная с `v0.5.2`, каждый релиз собирается напрямую из открытых исходников в [GitHub Actions](.github/workflows/release.yml) и сопровождается файлом контрольных сумм **`SHA256SUMS.txt`**.
+- **Какие службы ставятся на паузу в Live Mode:** только `WSearch`, `SysMain`, `DiagTrack`, `MapsBroker`, `WerSvc`, `TabletInputService`. Печать (`Spooler`), сеть, звук и Windows Defender **не трогаются**, а исходное состояние служб сохраняется в `restore_state.json` и восстанавливается при выходе или сбое.
+- **Зачем нужен `WH_KEYBOARD_LL`:** исключительно для глобальных хоткеев (`Win`, `Alt+1..5`, `Alt+Space`, `Ctrl+Alt+Shift+Backspace`). Ноль логирования нажатий, ноль телеметрии, ноль фоновых запросов.
+- Подробности и гарантии восстановления: [**SECURITY.md**](SECURITY.md).
 
 ---
 
 ## Главные цифры и фичи
 
-- **~18–25 МБ ОЗУ** (`WorkingSet`) и **0% ЦП / 0% ГП** в простое (`ControlFlow::Wait`)
-- **~5.4 МБ** нативный бинарник — без Electron, без WebView2 и тяжёлых фреймворков
+- **~4–25 МБ активного Working Set в простое** и **0% ЦП / 0% ГП** (`ControlFlow::Wait`, без Electron и WebView2; коммит драйвера DX12 резервируется Windows отдельно)
+- **~5.4 МБ** нативный бинарник на Rust — собирается за секунды, без тяжёлых рантаймов
 - **31 из 31 проверенных `winget`-пакетов** — замена ИИ-агента, редактора, чата, браузера, VPN и dev-инструментов в 1 клик без браузера:
   - **ИИ-агент (`Alt+1`)**: Antigravity, Claude Code, Codex, Cursor, Windsurf
   - **Редактор кода (`Alt+2`)**: VS Code, PyCharm, Zed, Cursor, Windsurf
@@ -40,7 +55,7 @@
   - **VPN и прокси (`Alt+5`)**: Happ, Hiddify, v2rayN, AmneziaVPN
   - **Инструменты (`Настройки → Инструменты`)**: Git, GitHub CLI, Node.js LTS, Bun, uv (Python), Rust, Ollama, Windows Terminal, Figma, Bruno API
 - **6 цветовых палитр** (*Шалфей, Янтарь, Кобальт, Коралл, Монохром, Лайм*), **3 вида поверхностей** (*Стекло, Сплошной, Мягкий цвет*) и **переключатель языка Русский / English** с автодетектом локали Windows.
-- **Win32-тайлинг** (`Focus 100%`, `Split 65/35`, `Split 50/50`), **палитра команд (`Alt+Space`)** с асинхронным микро-терминалом (`git`, `cargo`, `npm`, `cd`, таймаут 12с) и **4-шаговое обучение**.
+- **Всё под рукой на ноутбуке:** индикатор **батареи**, кнопка **Wi-Fi** в 1 клик, скролл сетки проектов колёсиком, **Win32-тайлинг** (`Focus 100%`, `Split 65/35`, `Split 50/50`), **палитра команд (`Alt+Space`)** с асинхронным микро-терминалом (`git`, `cargo`, `npm`, `cd`, таймаут 12с) и **4-шаговое обучение**.
 
 ---
 

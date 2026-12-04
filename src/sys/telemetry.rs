@@ -18,6 +18,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
@@ -44,6 +45,8 @@ pub struct SystemSnapshot {
     pub windows_bg_ram_mb: u64,
     pub volume_pct: Option<u8>,
     pub muted: bool,
+    pub battery_pct: Option<u8>,
+    pub battery_charging: bool,
     pub layout_lang: String,
     pub net_online: bool,
     pub happ_active: bool,
@@ -207,6 +210,7 @@ impl TelemetrySampler {
             Some((v, m)) => (Some(v), m),
             None => (None, false),
         };
+        let (battery_pct, battery_charging) = query_battery_status();
         let layout_lang = query_keyboard_lang();
         let net_online = query_network_online();
         let foreground_app = query_foreground_app(&breakdown.app_pids);
@@ -223,6 +227,8 @@ impl TelemetrySampler {
             windows_bg_ram_mb,
             volume_pct,
             muted,
+            battery_pct,
+            battery_charging,
             layout_lang,
             net_online,
             happ_active: breakdown.happ_active,
@@ -494,6 +500,21 @@ pub fn query_foreground_app(app_pids: &[(AppId, u32)]) -> Option<AppId> {
             .find(|(_, p)| *p == pid)
             .map(|(id, _)| *id)
     }
+}
+
+pub fn query_battery_status() -> (Option<u8>, bool) {
+    let mut sps = SYSTEM_POWER_STATUS::default();
+    unsafe {
+        if GetSystemPowerStatus(&mut sps).is_err() {
+            return (None, false);
+        }
+    }
+    // BatteryFlag 128 = no system battery (desktop), 255 = unknown
+    if sps.BatteryFlag == 128 || sps.BatteryFlag == 255 || sps.BatteryLifePercent > 100 {
+        return (None, false);
+    }
+    let charging = sps.ACLineStatus == 1 || (sps.BatteryFlag & 8) != 0;
+    (Some(sps.BatteryLifePercent), charging)
 }
 
 pub fn query_local_time_hm() -> String {

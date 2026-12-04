@@ -1,7 +1,8 @@
 # VibeOS
 
-**English** | [Русский](README.ru.md)
+**English** | [Русский](README.ru.md) | [Security & Transparency](SECURITY.md)
 
+[![CI](https://img.shields.io/github/actions/workflow/status/rostislavryabinin2-hash/vibe-os/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/rostislavryabinin2-hash/vibe-os/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/rostislavryabinin2-hash/vibe-os?style=flat-square&color=c4f236)](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4ce0b3?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4d94ff?style=flat-square)](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest)
@@ -10,8 +11,11 @@
 
 Designed for developers on **8 GB RAM** laptops who want a zero-distraction AI coding environment instead of Windows desktop bloat.
 
-![VibeOS OLED Desktop](assets/desktop-en.png)
+![VibeOS Live Tour](assets/demo.gif)
 
+<p align="center">
+  <img src="assets/desktop-en.png" width="100%" alt="VibeOS OLED Desktop" />
+</p>
 <p align="center">
   <img src="assets/settings-appearance-en.png" width="49%" alt="VibeOS Appearance: 6 Palettes, 3 Surface Styles, EN/RU" />
   <img src="assets/settings-apps-en.png" width="49%" alt="VibeOS Apps: 5 Core Roles with 1-Click Silent Installer" />
@@ -21,8 +25,8 @@ Designed for developers on **8 GB RAM** laptops who want a zero-distraction AI c
 
 ## Key Numbers
 
-- **~18–25 MB RAM** (`WorkingSet`) & **0% CPU / 0% GPU** at idle (`ControlFlow::Wait`)
-- **~5.4 MB** standalone native binary — zero Electron, zero WebView2, zero runtime bloat
+- **~4–25 MB active Working Set at idle** & **0% CPU / 0% GPU** (`ControlFlow::Wait`, zero Electron/WebView2; DX12 driver commit is reserved separately by Windows)
+- **~5.4 MB** standalone native Rust binary — built reproducibly in GitHub Actions with `SHA256SUMS.txt`
 - **31/31 verified `winget` packages** — swap AI agents, editors, desktop chats, browsers, VPNs, and dev tools in 1 click without opening a browser
 - **Bilingual UI (English / Русский)** — auto-detects Windows locale on first launch + instant toggle in Settings
 - **Safe by Design** — try **`Start-SafeMode.bat`** first (no Admin, leaves `explorer.exe` untouched); Live Mode is protected by an independent `vibe-watchdog.exe` (0.45 MB)
@@ -31,12 +35,23 @@ Designed for developers on **8 GB RAM** laptops who want a zero-distraction AI c
 
 ## Try It in 10 Seconds (Zero Risk)
 
-1. Download **`VibeOS-v0.5.1-win64.zip`** from [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) and extract it anywhere.
-2. Double-click **`Start-SafeMode.bat`** to explore the full UI, themes, command palette, and 1-click installer **without Admin rights and without touching Windows**.
-3. Ready for maximum RAM savings? Run **`Start-VibeOS.bat`** — mounts a dedicated **50 GB `V:\` disk (VHDX)**, starts `vibe-watchdog.exe`, pauses Windows background bloat, and keeps idle Browser/AI tabs in **EcoQoS**.
+1. Download **`VibeOS-v0.5.2-win64.zip`** (and optionally `SHA256SUMS.txt`) from [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) and extract it anywhere.
+2. Double-click **`Start-SafeMode.bat`** to explore the full UI, 6 palettes, command palette, and 1-click installer **without Admin rights and without touching Windows**.
+3. Ready for maximum RAM savings? Run **`Start-VibeOS.bat`** — mounts a dedicated **50 GB `V:\` disk (VHDX)**, starts `vibe-watchdog.exe`, pauses 6 non-essential Windows background services, and keeps idle Browser/AI tabs in **EcoQoS**.
 4. Click **Exit to Win** (or press **`Ctrl+Alt+Shift+Backspace`** anytime) to cleanly restore `explorer.exe` and all services.
 
 > **Emergency recovery:** double-click **`Restore-Windows.bat`** (included in the zip) at any time to manually restore `explorer.exe` and Windows services.
+
+---
+
+## Windows SmartScreen & Live Mode Transparency
+
+Because VibeOS is an independent open-source project without a commercial EV code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first launch.
+
+- **Verifiable CI builds:** Every release starting from `v0.5.2` is compiled directly from this repo's source code via [`.github/workflows/release.yml`](.github/workflows/release.yml) and ships with **`SHA256SUMS.txt`**.
+- **Exact services paused in Live Mode only:** `WSearch`, `SysMain`, `DiagTrack`, `MapsBroker`, `WerSvc`, `TabletInputService`. Printing (`Spooler`), networking, audio, and Windows Defender are **never** touched, and every paused service is recorded to `restore_state.json` and restored on exit or crash.
+- **Why `WH_KEYBOARD_LL` is used:** Exclusively for global shell hotkeys (`Win`, `Alt+1..5`, `Alt+Space`, `Ctrl+Alt+Shift+Backspace`). Zero keystroke logging, zero telemetry, zero background beacons.
+- Full technical breakdown: [**SECURITY.md**](SECURITY.md).
 
 ---
 
@@ -44,7 +59,7 @@ Designed for developers on **8 GB RAM** laptops who want a zero-distraction AI c
 
 | Metric | Standard Windows 11 Desktop | VibeOS (Live Mode) |
 |---|---|---|
-| Shell Memory | `explorer.exe` + Search + Widgets + WebView2 | **`vibe-os.exe` ~18–25 MB RAM** |
+| Shell Idle Footprint | `explorer.exe` + Search + Widgets + WebView2 | **`vibe-os.exe` ~4–25 MB idle Working Set** (zero Electron/WebView2) |
 | Idle CPU / GPU | Background telemetry & indexing | **0% CPU / 0% GPU** (event-driven redraw) |
 | Workspace | Cluttered taskbar & notifications | **3-column OLED studio layout** (Roles · Stage · Live System Pulse) |
 | Browser Profile | Heavy personal profile with 50 tabs | **Isolated `V:\chrome-profile`** on a 50 GB VHDX disk |
@@ -70,12 +85,12 @@ Switch any slot in **Settings → Apps** and install verified official packages 
 
 ### 3. Dedicated 50 GB Dynamic Disk (`V:\`) + Safe Mode Fallback
 - Live Mode idempotently creates and mounts an expandable 50 GB VHDX (`V:\projects`, `V:\chrome-profile`, `V:\vibe-os`).
-- Safe Mode automatically falls back to `%USERPROFILE%\VibeOS\projects` so creating and opening projects works cleanly even without Admin/VHDX.
+- Safe Mode automatically falls back to `%USERPROFILE%\VibeOS\projects` so creating, scrolling, and opening projects works cleanly even without Admin/VHDX.
 
-### 4. Win32 Tiling, Command Palette & Guided Onboarding
+### 4. Win32 Tiling, Command Palette & Laptop Essentials
 - **Tiling presets**: `Focus 100%`, `Split 65/35` (Agent + Browser), `Split 50/50` (Agent + Desktop AI), floating VPN card, with automatic snap for freshly launched windows.
 - **Command Palette (`Alt+Space`)**: instant file search + built-in async micro-terminal (`git`, `cargo`, `npm`, stateful `cd`, 12s timeout).
-- **Built-in 4-Step Guide** + **Live System Pulse Rail** (RAM ring chart, `V:` disk bar, online status, shortcut reference).
+- **Live System Pulse Rail**: RAM ring chart, `V:` disk bar, online status + 1-click **Wi-Fi** button, laptop **battery indicator**, and built-in 4-step guide.
 
 ---
 

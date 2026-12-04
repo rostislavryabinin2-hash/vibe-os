@@ -214,6 +214,7 @@ pub enum SpineAction {
     TutorialNext,
     SkipTutorial,
     CloseTutorial,
+    OpenWifiSettings,
     ToggleMute,
     SleepPc,
     ExitToWindows,
@@ -305,11 +306,14 @@ pub struct CleanOsState {
     pub disk_mounted: bool,
     pub volume_pct: Option<u8>,
     pub muted: bool,
+    pub battery_pct: Option<u8>,
+    pub battery_charging: bool,
     pub net_online: bool,
     pub happ_connected: bool,
     pub lang: String,
     pub time_str: String,
     pub projects: Vec<String>,
+    pub project_scroll_row: usize,
     pub notice: Option<String>,
     pub palette_open: bool,
     pub palette_query: String,
@@ -357,11 +361,14 @@ impl CleanOsState {
             disk_mounted: false,
             volume_pct: None,
             muted: false,
+            battery_pct: None,
+            battery_charging: false,
             net_online: false,
             happ_connected: false,
             lang: String::new(),
             time_str: "--:--".into(),
             projects: Vec::new(),
+            project_scroll_row: 0,
             notice: None,
             palette_open: false,
             palette_query: String::new(),
@@ -472,6 +479,21 @@ impl CleanSpineShell {
             .rev()
             .find(|(hb, _)| hb.contains(pointer[0], pointer[1]))
             .map(|(_, a)| a)
+    }
+
+    pub fn projects_panel_rect(vp: [f32; 2]) -> Hitbox {
+        let (room_x, room_w) = Self::room_bounds(vp);
+        let panel_h = (vp[1] - 342.0 - 54.0).clamp(240.0, 380.0);
+        Hitbox::new(room_x, 342.0, room_w, panel_h)
+    }
+
+    pub fn projects_grid_metrics(vp: [f32; 2]) -> (usize, usize) {
+        let (_, room_w) = Self::room_bounds(vp);
+        let panel_h = (vp[1] - 342.0 - 54.0).clamp(240.0, 380.0);
+        let box_w = room_w - 40.0;
+        let cols = if box_w >= 820.0 { 4usize } else { 3usize };
+        let max_rows = ((panel_h - 84.0) / (84.0 + 12.0)).floor().max(1.0) as usize;
+        (cols, max_rows)
     }
 
     pub fn settings_panel_rect(vp: [f32; 2]) -> Hitbox {
@@ -808,16 +830,19 @@ impl CleanSpineShell {
         let panel_h = (vp[1] - 342.0 - 54.0).clamp(240.0, 380.0);
         let box_x = room_x + 20.0;
         let box_w = room_w - 40.0;
-        let cols = if box_w >= 820.0 { 4usize } else { 3usize };
+        let (cols, max_rows) = Self::projects_grid_metrics(vp);
         let gap = 12.0;
         let card_w = ((box_w - gap * (cols as f32 - 1.0)) / cols as f32).clamp(150.0, 280.0);
         let card_h = 84.0;
         let grid_y = 412.0;
-        let max_rows = ((panel_h - 84.0) / (card_h + gap)).floor().max(1.0) as usize;
-        let max_items = (cols * max_rows).min(8);
-        for idx in 0..state.projects.len().min(max_items) {
-            let col = (idx % cols) as f32;
-            let row = (idx / cols) as f32;
+        let max_items = cols * max_rows;
+        let total_rows = state.projects.len().div_ceil(cols);
+        let max_scroll = total_rows.saturating_sub(max_rows);
+        let start_idx = state.project_scroll_row.min(max_scroll) * cols;
+        let end_idx = (start_idx + max_items).min(state.projects.len());
+        for (vis_idx, proj_idx) in (start_idx..end_idx).enumerate() {
+            let col = (vis_idx % cols) as f32;
+            let row = (vis_idx / cols) as f32;
             list.push((
                 Hitbox::new(
                     box_x + col * (card_w + gap),
@@ -825,7 +850,7 @@ impl CleanSpineShell {
                     card_w,
                     card_h,
                 ),
-                SpineAction::OpenProject(idx),
+                SpineAction::OpenProject(proj_idx),
             ));
         }
         // "+ Новый проект" lives cleanly in the Projects card header on the right
@@ -833,6 +858,19 @@ impl CleanSpineShell {
             Hitbox::new(room_x + room_w - 176.0, 356.0, 156.0, 34.0),
             SpineAction::CreateProject,
         ));
+
+        // Wi-Fi settings shortcut button inside the right Network card
+        if Self::has_right_rail(vp) {
+            let rx = vp[0] - 344.0;
+            let rw = 320.0;
+            // mem_h (152) + gap (12) + disk_h (104) + gap (12) = 280 -> net card starts at 86 + 280 = 366
+            let net_y = 86.0 + 152.0 + 12.0 + 104.0 + 12.0;
+            list.push((
+                Hitbox::new(rx + rw - 82.0, net_y + 56.0, 62.0, 26.0),
+                SpineAction::OpenWifiSettings,
+            ));
+        }
+        let _ = panel_h;
 
         list
     }
@@ -944,6 +982,17 @@ impl CleanSpineShell {
         let win_gb = state.windows_bg_ram_mb as f32 / 1024.0;
         let apps_gb = state.apps_total_ram_mb() as f32 / 1024.0;
         if vp[0] >= 1120.0 {
+            let bat_part = match state.battery_pct {
+                Some(pct) => {
+                    let chg = if state.battery_charging { "+" } else { "" };
+                    if l.is_en() {
+                        format!("  ·  BAT {}%{}", pct, chg)
+                    } else {
+                        format!("  ·  БАТ {}%{}", pct, chg)
+                    }
+                }
+                None => String::new(),
+            };
             let lang_part = if state.lang.is_empty() {
                 String::new()
             } else {
@@ -951,13 +1000,13 @@ impl CleanSpineShell {
             };
             let summary = if l.is_en() {
                 format!(
-                    "BG {:.1}G  ·  Apps {:.1}G  ·  CPU {:.0}%  ·  V: {:.1}G{}",
-                    win_gb, apps_gb, state.cpu_pct, state.disk_used_gb, lang_part,
+                    "BG {:.1}G  ·  Apps {:.1}G  ·  CPU {:.0}%  ·  V: {:.1}G{}{}",
+                    win_gb, apps_gb, state.cpu_pct, state.disk_used_gb, bat_part, lang_part,
                 )
             } else {
                 format!(
-                    "Фон {:.1}Г  ·  Проги {:.1}Г  ·  ЦП {:.0}%  ·  V: {:.1}Г{}",
-                    win_gb, apps_gb, state.cpu_pct, state.disk_used_gb, lang_part,
+                    "Фон {:.1}Г  ·  Проги {:.1}Г  ·  ЦП {:.0}%  ·  V: {:.1}Г{}{}",
+                    win_gb, apps_gb, state.cpu_pct, state.disk_used_gb, bat_part, lang_part,
                 )
             };
             let avail_w = (vp[0] - 506.0 - 266.0).max(120.0);
@@ -1330,7 +1379,7 @@ impl CleanSpineShell {
         ));
 
         {
-            // Projects card header
+            // Projects card header (never overlaps disk counter!)
             let proj_hdr = if state.disk_mounted {
                 tr(l, "Проекты на диске V:", "Projects on V:")
             } else {
@@ -1345,23 +1394,27 @@ impl CleanSpineShell {
                     [236, 242, 248, 250],
                 )
                 .bold()
-                .bounds(260.0, 24.0),
+                .bounds((room_w - 320.0).max(200.0), 24.0),
             );
-            texts.push(
-                TextItem::new(
-                    if l.is_en() {
-                        format!("{:.1} / {:.0} GB", state.disk_used_gb, state.disk_total_gb)
-                    } else {
-                        format!("{:.1} / {:.0} ГБ", state.disk_used_gb, state.disk_total_gb)
-                    },
-                    room_x + 210.0,
-                    panel_y + 20.0,
-                    12.5,
-                    [136, 150, 166, 225],
-                )
-                .mono()
-                .bounds(140.0, 20.0),
-            );
+            // Show V: capacity counter ONLY when V: is mounted, right-aligned before "+ New Project"
+            if state.disk_mounted {
+                texts.push(
+                    TextItem::new(
+                        if l.is_en() {
+                            format!("{:.1} / {:.0} GB", state.disk_used_gb, state.disk_total_gb)
+                        } else {
+                            format!("{:.1} / {:.0} ГБ", state.disk_used_gb, state.disk_total_gb)
+                        },
+                        room_x + room_w - 306.0,
+                        panel_y + 20.0,
+                        12.5,
+                        [136, 150, 166, 225],
+                    )
+                    .mono()
+                    .align(TextAlign::Right)
+                    .bounds(118.0, 20.0),
+                );
+            }
 
             // "+ Новый проект" button inside header right
             let new_hov = self.hovered == Some(SpineAction::CreateProject);
@@ -1400,13 +1453,16 @@ impl CleanSpineShell {
 
             let box_x = room_x + 20.0;
             let box_w = room_w - 40.0;
-            let cols = if box_w >= 820.0 { 4usize } else { 3usize };
+            let (cols, max_rows) = Self::projects_grid_metrics(vp);
             let gap = 12.0;
             let card_w = ((box_w - gap * (cols as f32 - 1.0)) / cols as f32).clamp(150.0, 280.0);
             let card_h = 84.0;
             let grid_y = 412.0;
-            let max_rows = ((panel_h - 84.0) / (card_h + gap)).floor().max(1.0) as usize;
-            let max_items = (cols * max_rows).min(8);
+            let max_items = cols * max_rows;
+            let total_rows = state.projects.len().div_ceil(cols);
+            let max_scroll = total_rows.saturating_sub(max_rows);
+            let start_idx = state.project_scroll_row.min(max_scroll) * cols;
+            let end_idx = (start_idx + max_items).min(state.projects.len());
 
             if state.projects.is_empty() {
                 let empty_rect = [box_x, grid_y, box_w, 104.0];
@@ -1438,12 +1494,13 @@ impl CleanSpineShell {
                     [142, 156, 172, 225],
                 ));
             } else {
-                for (idx, proj) in state.projects.iter().take(max_items).enumerate() {
-                    let col = (idx % cols) as f32;
-                    let row = (idx / cols) as f32;
+                for (vis_idx, proj_idx) in (start_idx..end_idx).enumerate() {
+                    let proj = &state.projects[proj_idx];
+                    let col = (vis_idx % cols) as f32;
+                    let row = (vis_idx / cols) as f32;
                     let cx = box_x + col * (card_w + gap);
                     let cy = grid_y + row * (card_h + gap);
-                    let hov = self.hovered == Some(SpineAction::OpenProject(idx));
+                    let hov = self.hovered == Some(SpineAction::OpenProject(proj_idx));
 
                     quads.push(QuadInstance::rounded_box(
                         [cx, cy, card_w, card_h],
@@ -1476,6 +1533,20 @@ impl CleanSpineShell {
                         TextItem::new(agent_title.clone(), cx + 16.0, cy + 48.0, 12.0, accent_u8)
                             .mono()
                             .bounds(card_w - 32.0, 18.0),
+                    );
+                }
+                if state.projects.len() > max_items {
+                    texts.push(
+                        TextItem::new(
+                            format!("{}-{} / {}", start_idx + 1, end_idx, state.projects.len()),
+                            room_x + room_w - 130.0,
+                            panel_y + panel_h - 24.0,
+                            11.5,
+                            [136, 150, 166, 210],
+                        )
+                        .mono()
+                        .align(TextAlign::Right)
+                        .bounds(110.0, 16.0),
                     );
                 }
             }
@@ -1794,7 +1865,6 @@ impl CleanSpineShell {
             .bounds(260.0, 24.0),
         );
         let bar_w = rw - 40.0;
-        let disk_frac = (state.disk_used_gb / state.disk_total_gb.max(1.0)).clamp(0.02, 1.0);
         quads.push(QuadInstance::rounded_box(
             [rx + 20.0, cy + 78.0, bar_w, 6.0],
             [1.0, 1.0, 1.0, 0.09],
@@ -1803,14 +1873,18 @@ impl CleanSpineShell {
             0.0,
             0.0,
         ));
-        quads.push(QuadInstance::rounded_box(
-            [rx + 20.0, cy + 78.0, (bar_w * disk_frac).max(12.0), 6.0],
-            accent,
-            [0.0; 4],
-            3.0,
-            0.0,
-            0.0,
-        ));
+        // Only fill progress bar when V: is actually mounted and has used space
+        if state.disk_mounted && state.disk_used_gb > 0.001 {
+            let disk_frac = (state.disk_used_gb / state.disk_total_gb.max(1.0)).clamp(0.01, 1.0);
+            quads.push(QuadInstance::rounded_box(
+                [rx + 20.0, cy + 78.0, (bar_w * disk_frac).max(8.0), 6.0],
+                accent,
+                [0.0; 4],
+                3.0,
+                0.0,
+                0.0,
+            ));
+        }
 
         cy += disk_h + 12.0;
 
@@ -1874,12 +1948,30 @@ impl CleanSpineShell {
         texts.push(
             TextItem::new(net_title, rx + 20.0, cy + 40.0, 15.5, net_col)
                 .bold()
-                .bounds(rw - 40.0, 22.0),
+                .bounds(rw - 110.0, 22.0),
         );
         texts.push(
             TextItem::new(net_sub, rx + 20.0, cy + 66.0, 12.0, [142, 156, 172, 225])
                 .mono()
-                .bounds(rw - 40.0, 18.0),
+                .bounds(rw - 110.0, 18.0),
+        );
+        // Quick Wi-Fi settings pill (crucial on laptops when Explorer is disabled)
+        let wifi_hov = self.hovered == Some(SpineAction::OpenWifiSettings);
+        let wifi_rect = [rx + rw - 82.0, cy + 56.0, 62.0, 26.0];
+        quads.push(QuadInstance::rounded_box(
+            wifi_rect,
+            if wifi_hov {
+                [1.0, 1.0, 1.0, 0.14]
+            } else {
+                [1.0, 1.0, 1.0, 0.05]
+            },
+            [1.0, 1.0, 1.0, if wifi_hov { 0.28 } else { 0.12 }],
+            7.0,
+            1.0,
+            0.0,
+        ));
+        texts.push(
+            TextItem::centered_in("Wi-Fi", wifi_rect, 11.5, [218, 228, 238, 240]).mono(),
         );
 
         cy += net_h + 12.0;
@@ -1950,10 +2042,10 @@ impl CleanSpineShell {
             alpha(255),
         ];
 
-        // Solid dark backdrop scrim so desktop never distracts
+        // Deep opaque scrim + fully opaque modal panel so desktop text NEVER bleeds through
         quads.push(QuadInstance::rounded_box(
             [0.0, 0.0, vp[0], vp[1]],
-            [0.012, 0.015, 0.020, 0.82 * p],
+            [0.008, 0.010, 0.014, 0.90 * p],
             [0.0; 4],
             0.0,
             0.0,
@@ -1970,7 +2062,7 @@ impl CleanSpineShell {
                     theme.base_rgb[0] + 0.032,
                     theme.base_rgb[1] + 0.036,
                     theme.base_rgb[2] + 0.042,
-                    0.98 * p,
+                    1.0 * p,
                 ],
                 [1.0, 1.0, 1.0, 0.14 * p],
                 20.0,
@@ -2473,7 +2565,7 @@ impl CleanSpineShell {
 
         quads.push(QuadInstance::rounded_box(
             [0.0, 0.0, vp[0], vp[1]],
-            [0.012, 0.015, 0.020, 0.78 * p],
+            [0.008, 0.010, 0.014, 0.88 * p],
             [0.0; 4],
             0.0,
             0.0,
@@ -2490,7 +2582,7 @@ impl CleanSpineShell {
                     theme.base_rgb[0] + 0.036,
                     theme.base_rgb[1] + 0.040,
                     theme.base_rgb[2] + 0.048,
-                    0.98 * p,
+                    1.0 * p,
                 ],
                 [accent[0], accent[1], accent[2], 0.55 * p],
                 18.0,
@@ -2690,7 +2782,7 @@ impl CleanSpineShell {
         let a = theme.accent_rgb;
         quads.push(QuadInstance::rounded_box(
             [0.0, 0.0, vp[0], vp[1]],
-            [0.01, 0.014, 0.018, 0.72 * p],
+            [0.008, 0.010, 0.014, 0.86 * p],
             [0.0; 4],
             0.0,
             0.0,
@@ -2709,7 +2801,7 @@ impl CleanSpineShell {
                 theme.base_rgb[0] + 0.035,
                 theme.base_rgb[1] + 0.040,
                 theme.base_rgb[2] + 0.048,
-                0.98 * p,
+                1.0 * p,
             ],
             [a[0], a[1], a[2], 0.60 * p],
             16.0,

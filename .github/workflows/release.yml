@@ -1,0 +1,136 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.5.2)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -W clippy::all
+
+      - name: Run Unit Tests
+        run: cargo test --locked
+
+      - name: Build Release Binaries
+        run: cargo build --release --locked --bins
+
+      - name: Package Portable Archive & SHA256SUMS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $bundleName = "VibeOS-$tag-win64"
+          $stageDir = Join-Path $PWD "dist\$bundleName"
+          $zipPath = Join-Path $PWD "dist\$bundleName.zip"
+          $sumsPath = Join-Path $PWD "dist\SHA256SUMS.txt"
+
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          $files = @(
+            "target\release\vibe-os.exe",
+            "target\release\vibe-watchdog.exe",
+            "scripts\Start-SafeMode.bat",
+            "scripts\Start-VibeOS.bat",
+            "scripts\Restore-Windows.bat",
+            "scripts\restore-windows.ps1",
+            "README.md",
+            "README.ru.md",
+            "SECURITY.md",
+            "LICENSE"
+          )
+
+          foreach ($f in $files) {
+            if (-not (Test-Path $f)) {
+              throw "Missing release file: $f"
+            }
+            Copy-Item $f -Destination $stageDir
+          }
+
+          Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
+
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $osHash = (Get-FileHash "target\release\vibe-os.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $wdHash = (Get-FileHash "target\release\vibe-watchdog.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          @(
+            "$zipHash  $bundleName.zip"
+            "$osHash  vibe-os.exe"
+            "$wdHash  vibe-watchdog.exe"
+          ) | Set-Content -Path $sumsPath -Encoding ascii
+
+          Get-Content $sumsPath
+
+      - name: Create or Update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $zipPath = "dist\VibeOS-$tag-win64.zip"
+          $sumsPath = "dist\SHA256SUMS.txt"
+
+          $notes = @"
+          ## VibeOS $tag (Built via GitHub Actions)
+
+          **Zero-risk start:** Extract ``VibeOS-$tag-win64.zip`` and double-click **``Start-SafeMode.bat``** (no Admin rights, leaves ``explorer.exe`` untouched).
+          **Full Live Mode:** Double-click **``Start-VibeOS.bat``** (mounts 50 GB ``V:\`` VHDX, launches ``vibe-watchdog.exe``, pauses background Windows bloat).
+          **Emergency recovery:** Double-click **``Restore-Windows.bat``** or press ``Ctrl+Alt+Shift+Backspace`` anytime.
+
+          ### Integrity & Transparency
+          - Built directly from source in this repository's [GitHub Actions workflow](../../actions) — verify hashes against ``SHA256SUMS.txt``.
+          - Unsigned open-source binaries may trigger Windows SmartScreen on first launch. See [SECURITY.md](../../blob/$tag/SECURITY.md) for full details on Live Mode services, ``WH_KEYBOARD_LL``, and recovery guarantees.
+          "@
+
+          $exists = $true
+          try {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -ne 0) { $exists = $false }
+          } catch {
+            $exists = $false
+          }
+
+          if ($exists) {
+            gh release upload $tag $zipPath $sumsPath --clobber
+          } else {
+            gh release create $tag $zipPath $sumsPath `
+              --title "VibeOS $tag" `
+              --notes $notes `
+              --generate-notes
+          }
