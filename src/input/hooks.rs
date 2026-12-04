@@ -86,9 +86,10 @@ pub fn match_hotkey(vk: u32, is_down: bool, mods: ModifierSnapshot) -> Option<Ho
         }
         match vk {
             0x31 => return Some(HotkeyEvent::FocusApp(AppId::Antigravity)),
-            0x32 => return Some(HotkeyEvent::FocusApp(AppId::Gemini)),
-            0x33 => return Some(HotkeyEvent::FocusApp(AppId::Chrome)),
-            0x34 => return Some(HotkeyEvent::FocusApp(AppId::Happ)),
+            0x32 => return Some(HotkeyEvent::FocusApp(AppId::Editor)),
+            0x33 => return Some(HotkeyEvent::FocusApp(AppId::Gemini)),
+            0x34 => return Some(HotkeyEvent::FocusApp(AppId::Chrome)),
+            0x35 => return Some(HotkeyEvent::FocusApp(AppId::Happ)),
             _ => {}
         }
     }
@@ -231,7 +232,7 @@ mod tests {
     const VK_BACK_U32: u32 = 0x08;
     const VK_SPACE_U32: u32 = 0x20;
     const VK_1_U32: u32 = 0x31;
-    const VK_4_U32: u32 = 0x34;
+    const VK_5_U32: u32 = 0x35;
 
     #[test]
     fn test_win_tap_ignored_when_combo_key_pressed() {
@@ -279,7 +280,7 @@ mod tests {
             Some(HotkeyEvent::FocusApp(AppId::Antigravity))
         );
         assert_eq!(
-            match_hotkey(VK_4_U32, true, alt_only),
+            match_hotkey(VK_5_U32, true, alt_only),
             Some(HotkeyEvent::FocusApp(AppId::Happ))
         );
 

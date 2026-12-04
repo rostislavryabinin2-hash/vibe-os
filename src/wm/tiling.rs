@@ -274,8 +274,10 @@ pub fn launch_app(cfg: &VibeConfig, id: AppId, extra_arg: Option<&str>) -> io::R
     }
 
     let mut cmd = Command::new(&exe_path);
-    for arg in &spec.args {
-        cmd.arg(arg);
+    if id != AppId::Chrome || variant.supports_chromium_profile {
+        for arg in &spec.args {
+            cmd.arg(arg);
+        }
     }
     if let Some(extra) = extra_arg {
         cmd.arg(extra);

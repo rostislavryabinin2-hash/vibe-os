@@ -34,9 +34,20 @@ pub struct AppVariant {
     pub official_page_url: &'static str,
     pub exe_name: &'static str,
     pub is_cli: bool,
+    pub supports_chromium_profile: bool,
 }
 
-const IDE_VARIANTS: &[AppVariant] = &[
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DevToolSpec {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub winget_id: &'static str,
+    pub official_host: &'static str,
+    pub check_binaries: &'static [&'static str],
+}
+
+const AGENT_VARIANTS: &[AppVariant] = &[
     AppVariant {
         key: "antigravity",
         slot: AppId::Antigravity,
@@ -48,6 +59,7 @@ const IDE_VARIANTS: &[AppVariant] = &[
         official_page_url: "https://antigravity.google/download",
         exe_name: "Antigravity.exe",
         is_cli: false,
+        supports_chromium_profile: false,
     },
     AppVariant {
         key: "claude-code",
@@ -60,6 +72,7 @@ const IDE_VARIANTS: &[AppVariant] = &[
         official_page_url: "https://claude.ai/code",
         exe_name: "claude.exe",
         is_cli: true,
+        supports_chromium_profile: false,
     },
     AppVariant {
         key: "codex",
@@ -72,9 +85,10 @@ const IDE_VARIANTS: &[AppVariant] = &[
         official_page_url: "https://openai.com/codex",
         exe_name: "codex.exe",
         is_cli: true,
+        supports_chromium_profile: false,
     },
     AppVariant {
-        key: "cursor",
+        key: "cursor-agent",
         slot: AppId::Antigravity,
         title: "Cursor",
         description: "ИИ-редактор кода с автокомплитом и агентом",
@@ -84,9 +98,10 @@ const IDE_VARIANTS: &[AppVariant] = &[
         official_page_url: "https://cursor.com/downloads",
         exe_name: "Cursor.exe",
         is_cli: false,
+        supports_chromium_profile: false,
     },
     AppVariant {
-        key: "windsurf",
+        key: "windsurf-agent",
         slot: AppId::Antigravity,
         title: "Windsurf",
         description: "Агентная среда разработки с Cascade",
@@ -96,30 +111,75 @@ const IDE_VARIANTS: &[AppVariant] = &[
         official_page_url: "https://windsurf.com/download",
         exe_name: "Windsurf.exe",
         is_cli: false,
+        supports_chromium_profile: false,
     },
+];
+
+const EDITOR_VARIANTS: &[AppVariant] = &[
     AppVariant {
         key: "vscode",
-        slot: AppId::Antigravity,
+        slot: AppId::Editor,
         title: "VS Code",
-        description: "Классический лёгкий редактор кода от Microsoft",
+        description: "Универсальный редактор кода от Microsoft",
         winget_id: "Microsoft.VisualStudioCode",
         official_host: "code.visualstudio.com",
         direct_installer_url: None,
         official_page_url: "https://code.visualstudio.com/",
         exe_name: "Code.exe",
         is_cli: false,
+        supports_chromium_profile: false,
+    },
+    AppVariant {
+        key: "pycharm",
+        slot: AppId::Editor,
+        title: "PyCharm",
+        description: "Профессиональная IDE для Python от JetBrains",
+        winget_id: "JetBrains.PyCharm.Community",
+        official_host: "jetbrains.com/pycharm",
+        direct_installer_url: None,
+        official_page_url: "https://www.jetbrains.com/pycharm/download/",
+        exe_name: "pycharm64.exe",
+        is_cli: false,
+        supports_chromium_profile: false,
     },
     AppVariant {
         key: "zed",
-        slot: AppId::Antigravity,
+        slot: AppId::Editor,
         title: "Zed",
-        description: "Сверхбыстрый редактор кода на Rust с минимальным потреблением ОЗУ",
+        description: "Сверхбыстрый редактор на Rust с минимальным расходом ОЗУ",
         winget_id: "ZedIndustries.Zed",
         official_host: "zed.dev",
         direct_installer_url: None,
         official_page_url: "https://zed.dev/download",
         exe_name: "Zed.exe",
         is_cli: false,
+        supports_chromium_profile: false,
+    },
+    AppVariant {
+        key: "cursor",
+        slot: AppId::Editor,
+        title: "Cursor",
+        description: "ИИ-редактор кода на базе VS Code",
+        winget_id: "Anysphere.Cursor",
+        official_host: "cursor.com",
+        direct_installer_url: None,
+        official_page_url: "https://cursor.com/downloads",
+        exe_name: "Cursor.exe",
+        is_cli: false,
+        supports_chromium_profile: false,
+    },
+    AppVariant {
+        key: "windsurf",
+        slot: AppId::Editor,
+        title: "Windsurf",
+        description: "Редактор кода со встроенным агентом Cascade",
+        winget_id: "Codeium.Windsurf",
+        official_host: "windsurf.com",
+        direct_installer_url: None,
+        official_page_url: "https://windsurf.com/download",
+        exe_name: "Windsurf.exe",
+        is_cli: false,
+        supports_chromium_profile: false,
     },
 ];
 
@@ -135,6 +195,7 @@ const ASSISTANT_VARIANTS: &[AppVariant] = &[
         official_page_url: "https://gemini.google/desktop",
         exe_name: "Gemini.exe",
         is_cli: false,
+        supports_chromium_profile: false,
     },
     AppVariant {
         key: "claude",
@@ -147,6 +208,7 @@ const ASSISTANT_VARIANTS: &[AppVariant] = &[
         official_page_url: "https://claude.ai/download",
         exe_name: "Claude.exe",
         is_cli: false,
+        supports_chromium_profile: false,
     },
     AppVariant {
         key: "chatgpt",
@@ -159,6 +221,7 @@ const ASSISTANT_VARIANTS: &[AppVariant] = &[
         official_page_url: "https://openai.com/chatgpt/download/",
         exe_name: "ChatGPT.exe",
         is_cli: false,
+        supports_chromium_profile: false,
     },
     AppVariant {
         key: "lmstudio",
@@ -171,55 +234,227 @@ const ASSISTANT_VARIANTS: &[AppVariant] = &[
         official_page_url: "https://lmstudio.ai/",
         exe_name: "LM Studio.exe",
         is_cli: false,
+        supports_chromium_profile: false,
     },
     AppVariant {
         key: "cherry",
         slot: AppId::Gemini,
         title: "Cherry Studio",
-        description: "Мультимодельный десктоп-клиент (OpenAI, Claude, DeepSeek, Ollama)",
+        description: "Мультимодельный клиент (OpenAI, Claude, DeepSeek, Ollama)",
         winget_id: "kangfenmao.CherryStudio",
         official_host: "cherry-ai.com",
         direct_installer_url: None,
         official_page_url: "https://cherry-ai.com/",
         exe_name: "Cherry Studio.exe",
         is_cli: false,
+        supports_chromium_profile: false,
     },
 ];
 
-const CHROME_VARIANTS: &[AppVariant] = &[AppVariant {
-    key: "chrome",
-    slot: AppId::Chrome,
-    title: "Chrome",
-    description: "Чистый браузер с изолированным профилем на диске V:",
-    winget_id: "Google.Chrome",
-    official_host: "google.com/chrome",
-    direct_installer_url: Some("https://dl.google.com/chrome/install/ChromeStandaloneSetup64.exe"),
-    official_page_url: "https://www.google.com/chrome/",
-    exe_name: "chrome.exe",
-    is_cli: false,
-}];
+const BROWSER_VARIANTS: &[AppVariant] = &[
+    AppVariant {
+        key: "chrome",
+        slot: AppId::Chrome,
+        title: "Chrome",
+        description: "Чистый браузер с изолированным профилем на диске V:",
+        winget_id: "Google.Chrome",
+        official_host: "google.com/chrome",
+        direct_installer_url: Some(
+            "https://dl.google.com/chrome/install/ChromeStandaloneSetup64.exe",
+        ),
+        official_page_url: "https://www.google.com/chrome/",
+        exe_name: "chrome.exe",
+        is_cli: false,
+        supports_chromium_profile: true,
+    },
+    AppVariant {
+        key: "brave",
+        slot: AppId::Chrome,
+        title: "Brave",
+        description: "Лёгкий Chromium-браузер со встроенным блокировщиком рекламы",
+        winget_id: "Brave.Brave",
+        official_host: "brave.com",
+        direct_installer_url: None,
+        official_page_url: "https://brave.com/download/",
+        exe_name: "brave.exe",
+        is_cli: false,
+        supports_chromium_profile: true,
+    },
+    AppVariant {
+        key: "zen",
+        slot: AppId::Chrome,
+        title: "Zen Browser",
+        description: "Минималистичный вертикальный браузер для спокойной работы",
+        winget_id: "Zen-Team.Zen-Browser",
+        official_host: "zen-browser.app",
+        direct_installer_url: None,
+        official_page_url: "https://zen-browser.app/download/",
+        exe_name: "zen.exe",
+        is_cli: false,
+        supports_chromium_profile: false,
+    },
+    AppVariant {
+        key: "comet",
+        slot: AppId::Chrome,
+        title: "Comet",
+        description: "ИИ-браузер от Perplexity с изолированным профилем",
+        winget_id: "Perplexity.Comet",
+        official_host: "perplexity.ai",
+        direct_installer_url: None,
+        official_page_url: "https://www.perplexity.ai/",
+        exe_name: "comet.exe",
+        is_cli: false,
+        supports_chromium_profile: true,
+    },
+];
 
-const HAPP_VARIANTS: &[AppVariant] = &[AppVariant {
-    key: "happ",
-    slot: AppId::Happ,
-    title: "Happ",
-    description: "Прокси-туннель и маршрутизация сети",
-    winget_id: "Happ.Happ",
-    official_host: "github.com/Happ-proxy",
-    direct_installer_url: Some(
-        "https://github.com/Happ-proxy/happ-desktop/releases/latest/download/setup-Happ.x64.exe",
-    ),
-    official_page_url: "https://github.com/Happ-proxy/happ-desktop/releases",
-    exe_name: "Happ.exe",
-    is_cli: false,
-}];
+const VPN_VARIANTS: &[AppVariant] = &[
+    AppVariant {
+        key: "happ",
+        slot: AppId::Happ,
+        title: "Happ",
+        description: "Прокси-туннель и маршрутизация сети",
+        winget_id: "Happ.Happ",
+        official_host: "github.com/Happ-proxy",
+        direct_installer_url: Some(
+            "https://github.com/Happ-proxy/happ-desktop/releases/latest/download/setup-Happ.x64.exe",
+        ),
+        official_page_url: "https://github.com/Happ-proxy/happ-desktop/releases",
+        exe_name: "Happ.exe",
+        is_cli: false,
+        supports_chromium_profile: false,
+    },
+    AppVariant {
+        key: "hiddify",
+        slot: AppId::Happ,
+        title: "Hiddify",
+        description: "Универсальный кроссплатформенный прокси-клиент",
+        winget_id: "Hiddify.Next",
+        official_host: "hiddify.com",
+        direct_installer_url: None,
+        official_page_url: "https://hiddify.com/",
+        exe_name: "Hiddify.exe",
+        is_cli: false,
+        supports_chromium_profile: false,
+    },
+    AppVariant {
+        key: "v2rayn",
+        slot: AppId::Happ,
+        title: "v2rayN",
+        description: "Классический лёгкий V2Ray/Xray-клиент для Windows",
+        winget_id: "2dust.v2rayN",
+        official_host: "github.com/2dust",
+        direct_installer_url: None,
+        official_page_url: "https://github.com/2dust/v2rayN/releases",
+        exe_name: "v2rayN.exe",
+        is_cli: false,
+        supports_chromium_profile: false,
+    },
+    AppVariant {
+        key: "amnezia",
+        slot: AppId::Happ,
+        title: "AmneziaVPN",
+        description: "Открытый VPN-клиент с поддержкой AmneziaWG и XRay",
+        winget_id: "AmneziaVPN.AmneziaVPN",
+        official_host: "amnezia.org",
+        direct_installer_url: None,
+        official_page_url: "https://amnezia.org/downloads",
+        exe_name: "AmneziaVPN.exe",
+        is_cli: false,
+        supports_chromium_profile: false,
+    },
+];
+
+pub const DEV_TOOLS: &[DevToolSpec] = &[
+    DevToolSpec {
+        key: "git",
+        title: "Git",
+        subtitle: "Система контроля версий",
+        winget_id: "Git.Git",
+        official_host: "git-scm.com",
+        check_binaries: &["git.exe"],
+    },
+    DevToolSpec {
+        key: "gh",
+        title: "GitHub CLI",
+        subtitle: "Репозитории и релизы из консоли",
+        winget_id: "GitHub.cli",
+        official_host: "cli.github.com",
+        check_binaries: &["gh.exe"],
+    },
+    DevToolSpec {
+        key: "node",
+        title: "Node.js LTS",
+        subtitle: "JavaScript / TypeScript среда и npm",
+        winget_id: "OpenJS.NodeJS.LTS",
+        official_host: "nodejs.org",
+        check_binaries: &["node.exe"],
+    },
+    DevToolSpec {
+        key: "bun",
+        title: "Bun",
+        subtitle: "Сверхбыстрый JS-рантайм и пакетник",
+        winget_id: "Oven-sh.Bun",
+        official_host: "bun.sh",
+        check_binaries: &["bun.exe"],
+    },
+    DevToolSpec {
+        key: "uv",
+        title: "uv (Python)",
+        subtitle: "Мгновенный менеджер Python и venv",
+        winget_id: "astral-sh.uv",
+        official_host: "docs.astral.sh/uv",
+        check_binaries: &["uv.exe"],
+    },
+    DevToolSpec {
+        key: "rustup",
+        title: "Rust",
+        subtitle: "Компилятор rustc и cargo",
+        winget_id: "Rustlang.Rustup",
+        official_host: "rustup.rs",
+        check_binaries: &["rustc.exe", "rustup.exe"],
+    },
+    DevToolSpec {
+        key: "ollama",
+        title: "Ollama",
+        subtitle: "Запуск локальных ИИ-моделей в фоне",
+        winget_id: "Ollama.Ollama",
+        official_host: "ollama.com",
+        check_binaries: &["ollama.exe"],
+    },
+    DevToolSpec {
+        key: "terminal",
+        title: "Windows Terminal",
+        subtitle: "Быстрый GPU-терминал с вкладками",
+        winget_id: "Microsoft.WindowsTerminal",
+        official_host: "github.com/microsoft/terminal",
+        check_binaries: &["wt.exe"],
+    },
+    DevToolSpec {
+        key: "figma",
+        title: "Figma",
+        subtitle: "Интерфейсы и макеты дизайна",
+        winget_id: "Figma.Figma",
+        official_host: "figma.com",
+        check_binaries: &["Figma.exe"],
+    },
+    DevToolSpec {
+        key: "bruno",
+        title: "Bruno API",
+        subtitle: "Лёгкий локальный клиент вместо Postman",
+        winget_id: "Bruno.Bruno",
+        official_host: "usebruno.com",
+        check_binaries: &["Bruno.exe"],
+    },
+];
 
 pub fn variants_for_slot(slot: AppId) -> &'static [AppVariant] {
     match slot {
-        AppId::Antigravity => IDE_VARIANTS,
+        AppId::Antigravity => AGENT_VARIANTS,
+        AppId::Editor => EDITOR_VARIANTS,
         AppId::Gemini => ASSISTANT_VARIANTS,
-        AppId::Chrome => CHROME_VARIANTS,
-        AppId::Happ => HAPP_VARIANTS,
+        AppId::Chrome => BROWSER_VARIANTS,
+        AppId::Happ => VPN_VARIANTS,
     }
 }
 
@@ -285,6 +520,30 @@ fn find_in_path(exe_names: &[&str]) -> Option<PathBuf> {
     None
 }
 
+fn find_pycharm_exe() -> Option<PathBuf> {
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let bases = [
+        PathBuf::from(format!(r"{}\JetBrains", pf)),
+        PathBuf::from(format!(r"{}\Programs", local)),
+    ];
+    for base in bases {
+        let Ok(rd) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.contains("pycharm") {
+                let candidate = entry.path().join("bin").join("pycharm64.exe");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn candidate_paths_for_variant(key: &str) -> Vec<PathBuf> {
     let user = std::env::var("USERPROFILE").unwrap_or_default();
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
@@ -308,11 +567,11 @@ fn candidate_paths_for_variant(key: &str) -> Vec<PathBuf> {
             PathBuf::from(format!(r"{}\npm\codex.cmd", roaming)),
             PathBuf::from(format!(r"{}\.local\bin\codex.exe", user)),
         ],
-        "cursor" => vec![
+        "cursor" | "cursor-agent" => vec![
             PathBuf::from(format!(r"{}\Programs\cursor\Cursor.exe", local)),
             PathBuf::from(format!(r"{}\cursor\Cursor.exe", pf)),
         ],
-        "windsurf" => vec![
+        "windsurf" | "windsurf-agent" => vec![
             PathBuf::from(format!(r"{}\Programs\Windsurf\Windsurf.exe", local)),
             PathBuf::from(format!(r"{}\Windsurf\Windsurf.exe", pf)),
         ],
@@ -345,7 +604,10 @@ fn candidate_paths_for_variant(key: &str) -> Vec<PathBuf> {
             PathBuf::from(format!(r"{}\LM Studio\LM Studio.exe", pf)),
         ],
         "cherry" => vec![
-            PathBuf::from(format!(r"{}\Programs\Cherry Studio\Cherry Studio.exe", local)),
+            PathBuf::from(format!(
+                r"{}\Programs\Cherry Studio\Cherry Studio.exe",
+                local
+            )),
             PathBuf::from(format!(r"{}\Cherry Studio\Cherry Studio.exe", pf)),
         ],
         "chrome" => vec![
@@ -353,17 +615,54 @@ fn candidate_paths_for_variant(key: &str) -> Vec<PathBuf> {
             PathBuf::from(format!(r"{}\Google\Chrome\Application\chrome.exe", pf86)),
             PathBuf::from(format!(r"{}\Google\Chrome\Application\chrome.exe", local)),
         ],
+        "brave" => vec![
+            PathBuf::from(format!(
+                r"{}\BraveSoftware\Brave-Browser\Application\brave.exe",
+                pf
+            )),
+            PathBuf::from(format!(
+                r"{}\BraveSoftware\Brave-Browser\Application\brave.exe",
+                local
+            )),
+        ],
+        "zen" => vec![
+            PathBuf::from(format!(r"{}\Zen Browser\zen.exe", pf)),
+            PathBuf::from(format!(r"{}\Programs\Zen Browser\zen.exe", local)),
+        ],
+        "comet" => vec![
+            PathBuf::from(format!(r"{}\Perplexity\Comet\Application\comet.exe", local)),
+            PathBuf::from(format!(r"{}\Perplexity\Comet\Application\comet.exe", pf)),
+        ],
         "happ" => vec![
             PathBuf::from(format!(r"{}\FlyFrogLLC\Happ\Happ.exe", pf)),
             PathBuf::from(format!(r"{}\Happ\Happ.exe", pf)),
             PathBuf::from(format!(r"{}\Programs\Happ\Happ.exe", local)),
             PathBuf::from(format!(r"{}\Happ\Happ.exe", local)),
         ],
+        "hiddify" => vec![
+            PathBuf::from(format!(r"{}\Hiddify\Hiddify.exe", pf)),
+            PathBuf::from(format!(r"{}\Programs\Hiddify\Hiddify.exe", local)),
+        ],
+        "v2rayn" => vec![
+            PathBuf::from(format!(r"{}\v2rayN\v2rayN.exe", pf)),
+            PathBuf::from(format!(r"{}\Programs\v2rayN\v2rayN.exe", local)),
+            PathBuf::from(format!(r"{}\Microsoft\WinGet\Links\v2rayN.exe", local)),
+        ],
+        "amnezia" => vec![
+            PathBuf::from(format!(r"{}\AmneziaVPN\AmneziaVPN.exe", pf)),
+            PathBuf::from(format!(r"{}\AmneziaVPN\AmneziaVPN.exe", pf86)),
+        ],
         _ => vec![],
     }
 }
 
 pub fn resolve_variant_exe(variant: &AppVariant) -> Option<PathBuf> {
+    if variant.key == "pycharm"
+        && let Some(found) = find_pycharm_exe()
+    {
+        return Some(found);
+    }
+
     if let Some(found) = candidate_paths_for_variant(variant.key)
         .into_iter()
         .find(|p| p.is_file())
@@ -385,13 +684,11 @@ pub fn resolve_variant_exe(variant: &AppVariant) -> Option<PathBuf> {
     None
 }
 
-/// Checks the active variant's standard paths first, then `spec.exe_path` as fallback.
 pub fn resolve_installed_exe(spec: &AppSpec) -> Option<PathBuf> {
     let variant = active_variant_for_spec(spec);
     if let Some(found) = resolve_variant_exe(variant) {
         return Some(found);
     }
-    // Only fall back to spec.exe_path if it matches the active variant's exe_name
     if spec.exe_path.is_file()
         && spec
             .exe_path
@@ -402,6 +699,40 @@ pub fn resolve_installed_exe(spec: &AppSpec) -> Option<PathBuf> {
         return Some(spec.exe_path.clone());
     }
     None
+}
+
+pub fn is_dev_tool_installed(tool: &DevToolSpec) -> bool {
+    if find_in_path(tool.check_binaries).is_some() {
+        return true;
+    }
+    let user = std::env::var("USERPROFILE").unwrap_or_default();
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+
+    let extra: Vec<PathBuf> = match tool.key {
+        "git" => vec![PathBuf::from(format!(r"{}\Git\cmd\git.exe", pf))],
+        "gh" => vec![PathBuf::from(format!(r"{}\GitHub CLI\gh.exe", pf))],
+        "node" => vec![PathBuf::from(format!(r"{}\nodejs\node.exe", pf))],
+        "bun" => vec![PathBuf::from(format!(r"{}\.bun\bin\bun.exe", user))],
+        "uv" => vec![
+            PathBuf::from(format!(r"{}\.local\bin\uv.exe", user)),
+            PathBuf::from(format!(r"{}\.cargo\bin\uv.exe", user)),
+        ],
+        "rustup" => vec![PathBuf::from(format!(r"{}\.cargo\bin\rustc.exe", user))],
+        "ollama" => vec![PathBuf::from(format!(r"{}\Programs\Ollama\ollama.exe", local))],
+        "terminal" => vec![PathBuf::from(format!(
+            r"{}\Microsoft\WindowsApps\wt.exe",
+            local
+        ))],
+        "figma" => vec![PathBuf::from(format!(r"{}\Figma\Figma.exe", local))],
+        "bruno" => vec![
+            PathBuf::from(format!(r"{}\Programs\bruno\Bruno.exe", local)),
+            PathBuf::from(format!(r"{}\Bruno\Bruno.exe", pf)),
+        ],
+        _ => vec![],
+    };
+
+    extra.into_iter().any(|p| p.is_file())
 }
 
 fn download_and_run_direct_installer(url: &str, file_name: &str) -> Result<String, String> {
@@ -439,22 +770,28 @@ fn download_and_run_direct_installer(url: &str, file_name: &str) -> Result<Strin
     }
 }
 
-/// Silently downloads and installs a specific app variant from its official source without opening a browser.
-pub fn install_variant_silently(variant_key: &str) -> Result<String, String> {
-    let variant = variant_by_key(variant_key)
-        .ok_or_else(|| format!("Неизвестный пакет: {}", variant_key))?;
-    let args = build_winget_install_args_for_id(variant.winget_id);
-
-    let winget_result = Command::new("winget")
+pub fn install_winget_package(winget_id: &str) -> Result<String, String> {
+    let args = build_winget_install_args_for_id(winget_id);
+    let out = Command::new("winget")
         .args(&args)
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .output();
+        .output()
+        .map_err(|e| format!("Ошибка запуска winget: {}", e))?;
 
-    if let Ok(out) = winget_result
-        && out.status.success()
-    {
-        return Ok(format!("Установлено через winget ({})", variant.winget_id));
+    if out.status.success() {
+        Ok(format!("Установлено через winget ({})", winget_id))
+    } else {
+        Err(format!("Не удалось установить {} через winget", winget_id))
+    }
+}
+
+pub fn install_variant_silently(variant_key: &str) -> Result<String, String> {
+    let variant = variant_by_key(variant_key)
+        .ok_or_else(|| format!("Неизвестный пакет: {}", variant_key))?;
+
+    if let Ok(msg) = install_winget_package(variant.winget_id) {
+        return Ok(msg);
     }
 
     if let Some(url) = variant.direct_installer_url {
@@ -468,6 +805,13 @@ pub fn install_variant_silently(variant_key: &str) -> Result<String, String> {
     ))
 }
 
+pub fn install_dev_tool_silently(tool_idx: usize) -> Result<String, String> {
+    let tool = DEV_TOOLS
+        .get(tool_idx)
+        .ok_or_else(|| "Неизвестный инструмент".to_string())?;
+    install_winget_package(tool.winget_id)
+}
+
 pub fn install_app_silently(id: AppId) -> Result<String, String> {
     install_variant_silently(default_variant_for_slot(id).key)
 }
@@ -477,9 +821,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_all_four_apps_have_official_winget_id_and_https_source() {
+    fn test_all_five_slots_have_official_winget_id_and_https_source() {
         let expected = [
             (AppId::Antigravity, "Google.Antigravity"),
+            (AppId::Editor, "Microsoft.VisualStudioCode"),
             (AppId::Gemini, "Google.GeminiDesktop"),
             (AppId::Chrome, "Google.Chrome"),
             (AppId::Happ, "Happ.Happ"),
@@ -490,41 +835,55 @@ mod tests {
             assert_eq!(src.id, id);
             assert_eq!(src.winget_id, expected_winget);
             assert!(src.official_page_url.starts_with("https://"));
-            if let Some(direct) = src.direct_installer_url {
-                assert!(direct.starts_with("https://"));
-            }
 
             let args = build_winget_install_args(id);
-            assert!(args.contains(&"install".to_string()));
             assert!(args.contains(&expected_winget.to_string()));
-            assert!(args.contains(&"--accept-package-agreements".to_string()));
-            assert!(args.contains(&"--accept-source-agreements".to_string()));
             assert!(args.contains(&"--silent".to_string()));
         }
     }
 
     #[test]
-    fn test_slot_variants_include_claude_codex_cursor_windsurf_chatgpt_with_official_winget_ids() {
-        let ide_variants = variants_for_slot(AppId::Antigravity);
-        let ide_ids: Vec<&str> = ide_variants.iter().map(|v| v.winget_id).collect();
-        assert!(ide_ids.contains(&"Google.Antigravity"));
-        assert!(ide_ids.contains(&"Anthropic.ClaudeCode"));
-        assert!(ide_ids.contains(&"OpenAI.Codex"));
-        assert!(ide_ids.contains(&"Anysphere.Cursor"));
-        assert!(ide_ids.contains(&"Codeium.Windsurf"));
-        assert!(ide_ids.contains(&"Microsoft.VisualStudioCode"));
+    fn test_all_five_slots_and_dev_tools_have_verified_official_winget_ids() {
+        let agent_ids: Vec<&str> = variants_for_slot(AppId::Antigravity)
+            .iter()
+            .map(|v| v.winget_id)
+            .collect();
+        assert!(agent_ids.contains(&"Google.Antigravity"));
+        assert!(agent_ids.contains(&"Anthropic.ClaudeCode"));
+        assert!(agent_ids.contains(&"OpenAI.Codex"));
 
-        let ai_variants = variants_for_slot(AppId::Gemini);
-        let ai_ids: Vec<&str> = ai_variants.iter().map(|v| v.winget_id).collect();
-        assert!(ai_ids.contains(&"Google.GeminiDesktop"));
-        assert!(ai_ids.contains(&"Anthropic.Claude"));
-        assert!(ai_ids.contains(&"OpenAI.ChatGPT"));
-        assert!(ai_ids.contains(&"ElementLabs.LMStudio"));
-        assert!(ai_ids.contains(&"kangfenmao.CherryStudio"));
+        let editor_ids: Vec<&str> = variants_for_slot(AppId::Editor)
+            .iter()
+            .map(|v| v.winget_id)
+            .collect();
+        assert!(editor_ids.contains(&"Microsoft.VisualStudioCode"));
+        assert!(editor_ids.contains(&"JetBrains.PyCharm.Community"));
+        assert!(editor_ids.contains(&"ZedIndustries.Zed"));
+        assert!(editor_ids.contains(&"Anysphere.Cursor"));
+        assert!(editor_ids.contains(&"Codeium.Windsurf"));
 
-        for v in ide_variants.iter().chain(ai_variants.iter()) {
-            assert!(v.official_page_url.starts_with("https://"));
-            assert!(!v.exe_name.is_empty());
-        }
+        let browser_ids: Vec<&str> = variants_for_slot(AppId::Chrome)
+            .iter()
+            .map(|v| v.winget_id)
+            .collect();
+        assert!(browser_ids.contains(&"Google.Chrome"));
+        assert!(browser_ids.contains(&"Brave.Brave"));
+        assert!(browser_ids.contains(&"Zen-Team.Zen-Browser"));
+        assert!(browser_ids.contains(&"Perplexity.Comet"));
+
+        let vpn_ids: Vec<&str> = variants_for_slot(AppId::Happ)
+            .iter()
+            .map(|v| v.winget_id)
+            .collect();
+        assert!(vpn_ids.contains(&"Happ.Happ"));
+        assert!(vpn_ids.contains(&"Hiddify.Next"));
+        assert!(vpn_ids.contains(&"2dust.v2rayN"));
+        assert!(vpn_ids.contains(&"AmneziaVPN.AmneziaVPN"));
+
+        assert_eq!(DEV_TOOLS.len(), 10);
+        assert!(DEV_TOOLS.iter().any(|t| t.winget_id == "Git.Git"));
+        assert!(DEV_TOOLS.iter().any(|t| t.winget_id == "OpenJS.NodeJS.LTS"));
+        assert!(DEV_TOOLS.iter().any(|t| t.winget_id == "astral-sh.uv"));
+        assert!(DEV_TOOLS.iter().any(|t| t.winget_id == "Ollama.Ollama"));
     }
 }

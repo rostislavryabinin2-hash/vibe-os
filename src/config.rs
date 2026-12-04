@@ -6,14 +6,18 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AppId {
     Antigravity,
+    Editor,
     Gemini,
     Chrome,
     Happ,
 }
 
 impl AppId {
-    pub const ALL: [AppId; 4] = [
+    pub const COUNT: usize = 5;
+
+    pub const ALL: [AppId; Self::COUNT] = [
         AppId::Antigravity,
+        AppId::Editor,
         AppId::Gemini,
         AppId::Chrome,
         AppId::Happ,
@@ -22,9 +26,10 @@ impl AppId {
     pub fn index(self) -> usize {
         match self {
             AppId::Antigravity => 0,
-            AppId::Gemini => 1,
-            AppId::Chrome => 2,
-            AppId::Happ => 3,
+            AppId::Editor => 1,
+            AppId::Gemini => 2,
+            AppId::Chrome => 3,
+            AppId::Happ => 4,
         }
     }
 
@@ -35,9 +40,20 @@ impl AppId {
     pub fn short_code(self) -> &'static str {
         match self {
             AppId::Antigravity => "AGY",
-            AppId::Gemini => "GEM",
-            AppId::Chrome => "CHR",
-            AppId::Happ => "HPP",
+            AppId::Editor => "IDE",
+            AppId::Gemini => "AI",
+            AppId::Chrome => "WEB",
+            AppId::Happ => "VPN",
+        }
+    }
+
+    pub fn role_title(self) -> &'static str {
+        match self {
+            AppId::Antigravity => "ИИ-агент",
+            AppId::Editor => "Редактор кода",
+            AppId::Gemini => "Десктоп ИИ",
+            AppId::Chrome => "Браузер",
+            AppId::Happ => "VPN и прокси",
         }
     }
 }
@@ -88,6 +104,17 @@ impl VibeConfig {
                     protected: true,
                 },
                 AppSpec {
+                    id: AppId::Editor,
+                    label: "VS Code".to_string(),
+                    variant_key: "vscode".to_string(),
+                    exe_path: PathBuf::from(format!(
+                        r"{}\Programs\Microsoft VS Code\Code.exe",
+                        local_app_data
+                    )),
+                    args: vec![],
+                    protected: true,
+                },
+                AppSpec {
                     id: AppId::Gemini,
                     label: "Gemini".to_string(),
                     variant_key: "gemini".to_string(),
@@ -102,7 +129,9 @@ impl VibeConfig {
                     id: AppId::Chrome,
                     label: "Chrome".to_string(),
                     variant_key: "chrome".to_string(),
-                    exe_path: PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+                    exe_path: PathBuf::from(
+                        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    ),
                     args: vec![
                         "--user-data-dir=V:\\chrome-profile".to_string(),
                         "--no-first-run".to_string(),
@@ -139,6 +168,16 @@ impl VibeConfig {
         self.apps.iter_mut().find(|a| a.id == id)
     }
 
+    pub fn projects_dir(&self) -> PathBuf {
+        PathBuf::from(format!(r"{}:\projects", self.drive_letter))
+    }
+
+    pub fn restore_state_path() -> PathBuf {
+        let local_app_data = std::env::var("LOCALAPPDATA")
+            .unwrap_or_else(|_| r"C:\Users\Public\AppData\Local".to_string());
+        PathBuf::from(format!(r"{}\VibeOS\restore_state.json", local_app_data))
+    }
+
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -150,30 +189,27 @@ impl VibeConfig {
         fs::write(path, encoded)
     }
 
-    pub fn projects_dir(&self) -> PathBuf {
-        PathBuf::from(format!(r"{}:\projects", self.drive_letter))
-    }
-
-    pub fn restore_state_path() -> PathBuf {
-        let local_app_data = std::env::var("LOCALAPPDATA")
-            .unwrap_or_else(|_| r"C:\Users\Public\AppData\Local".to_string());
-        PathBuf::from(format!(r"{}\VibeOS\restore_state.json", local_app_data))
+    /// Backfills any newly introduced default slots (e.g. `Editor`) when loading an older config.
+    fn ensure_all_slots(&mut self) {
+        let defaults = Self::default_for_current_machine();
+        for def_app in defaults.apps {
+            if !self.apps.iter().any(|a| a.id == def_app.id) {
+                let pos = def_app.id.index().min(self.apps.len());
+                self.apps.insert(pos, def_app);
+            }
+        }
     }
 
     pub fn load_or_create(path: &Path) -> io::Result<Self> {
         if path.exists() {
             let raw = fs::read_to_string(path)?;
-            toml::from_str(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            let mut cfg: Self = toml::from_str(&raw)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            cfg.ensure_all_slots();
+            Ok(cfg)
         } else {
             let cfg = Self::default_for_current_machine();
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    fs::create_dir_all(parent)?;
-                }
-            }
-            let encoded = toml::to_string_pretty(&cfg)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            fs::write(path, encoded)?;
+            cfg.save(path)?;
             Ok(cfg)
         }
     }
@@ -184,17 +220,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_config_contains_exact_four_apps_and_chrome_vhdx_profile() {
+    fn test_default_config_contains_five_roles_and_chrome_vhdx_profile() {
         let cfg = VibeConfig::default_for_current_machine();
         assert_eq!(cfg.drive_letter, 'V');
         assert_eq!(cfg.size_gb, 50);
         assert_eq!(cfg.idle_diet_secs, 60);
-        assert_eq!(cfg.apps.len(), 4);
+        assert_eq!(cfg.apps.len(), 5);
 
         let ids: Vec<AppId> = cfg.apps.iter().map(|a| a.id).collect();
         assert_eq!(
             ids,
-            vec![AppId::Antigravity, AppId::Gemini, AppId::Chrome, AppId::Happ]
+            vec![
+                AppId::Antigravity,
+                AppId::Editor,
+                AppId::Gemini,
+                AppId::Chrome,
+                AppId::Happ
+            ]
         );
 
         let chrome = cfg.apps.iter().find(|a| a.id == AppId::Chrome).unwrap();
@@ -207,11 +249,9 @@ mod tests {
         );
         assert!(!chrome.protected);
 
-        let antigravity = cfg.apps.iter().find(|a| a.id == AppId::Antigravity).unwrap();
-        assert!(antigravity.protected);
-
-        let happ = cfg.apps.iter().find(|a| a.id == AppId::Happ).unwrap();
-        assert!(happ.protected);
+        assert!(cfg.app(AppId::Antigravity).unwrap().protected);
+        assert!(cfg.app(AppId::Editor).unwrap().protected);
+        assert!(cfg.app(AppId::Happ).unwrap().protected);
     }
 
     #[test]

@@ -29,8 +29,8 @@ pub struct SystemSnapshot {
     pub cpu_pct: f32,
     pub total_ram_mb: u64,
     pub used_ram_mb: u64,
-    pub apps_ram_mb: [u64; 4],
-    pub apps_running: [bool; 4],
+    pub apps_ram_mb: [u64; AppId::COUNT],
+    pub apps_running: [bool; AppId::COUNT],
     pub app_pids: Vec<(AppId, u32)>,
     pub vibe_os_ram_mb: u64,
     pub windows_bg_ram_mb: u64,
@@ -188,9 +188,15 @@ fn query_pid_working_set_bytes(pid: u32) -> u64 {
     }
 }
 
-fn query_process_memory_breakdown() -> ([u64; 4], [bool; 4], Vec<(AppId, u32)>, u64, bool) {
-    let mut app_bytes = [0u64; 4];
-    let mut apps_running = [false; 4];
+fn query_process_memory_breakdown() -> (
+    [u64; AppId::COUNT],
+    [bool; AppId::COUNT],
+    Vec<(AppId, u32)>,
+    u64,
+    bool,
+) {
+    let mut app_bytes = [0u64; AppId::COUNT];
+    let mut apps_running = [false; AppId::COUNT];
     let mut app_pids = Vec::new();
     let mut vibe_bytes = 0u64;
     let mut happ_active = false;
@@ -209,23 +215,22 @@ fn query_process_memory_breakdown() -> ([u64; 4], [bool; 4], Vec<(AppId, u32)>, 
                         .iter()
                         .position(|&c| c == 0)
                         .unwrap_or(entry.szExeFile.len());
-                    let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+                    let name =
+                        String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
                     let pid = entry.th32ProcessID;
 
                     let matched = match name.as_str() {
-                        "antigravity.exe"
-                        | "cursor.exe"
-                        | "windsurf.exe"
-                        | "code.exe"
-                        | "zed.exe"
-                        | "codex.exe" => Some(AppId::Antigravity),
+                        "antigravity.exe" | "codex.exe" => Some(AppId::Antigravity),
+                        "code.exe" | "pycharm64.exe" | "zed.exe" | "cursor.exe"
+                        | "windsurf.exe" => Some(AppId::Editor),
                         "gemini.exe"
                         | "claude.exe"
                         | "chatgpt.exe"
                         | "lm studio.exe"
                         | "cherry studio.exe" => Some(AppId::Gemini),
-                        "chrome.exe" => Some(AppId::Chrome),
-                        "happ.exe" | "happd.exe" => {
+                        "chrome.exe" | "brave.exe" | "zen.exe" | "comet.exe" => Some(AppId::Chrome),
+                        "happ.exe" | "happd.exe" | "hiddify.exe" | "v2rayn.exe"
+                        | "amneziavpn.exe" => {
                             happ_active = true;
                             Some(AppId::Happ)
                         }
@@ -235,7 +240,8 @@ fn query_process_memory_breakdown() -> ([u64; 4], [bool; 4], Vec<(AppId, u32)>, 
                     if let Some(id) = matched {
                         let idx = id.index();
                         apps_running[idx] = true;
-                        app_bytes[idx] = app_bytes[idx].saturating_add(query_pid_working_set_bytes(pid));
+                        app_bytes[idx] =
+                            app_bytes[idx].saturating_add(query_pid_working_set_bytes(pid));
                         app_pids.push((id, pid));
                     } else if pid == self_pid || name == "vibe-watchdog.exe" {
                         vibe_bytes = vibe_bytes.saturating_add(query_pid_working_set_bytes(pid));
@@ -255,6 +261,7 @@ fn query_process_memory_breakdown() -> ([u64; 4], [bool; 4], Vec<(AppId, u32)>, 
         app_bytes[1] / (1024 * 1024),
         app_bytes[2] / (1024 * 1024),
         app_bytes[3] / (1024 * 1024),
+        app_bytes[4] / (1024 * 1024),
     ];
     let vibe_mb = vibe_bytes / (1024 * 1024);
     (app_mb, apps_running, app_pids, vibe_mb, happ_active)

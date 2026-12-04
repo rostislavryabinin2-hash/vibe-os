@@ -7,12 +7,15 @@
 - **Свой событийный GPU-движок (`wgpu` DX12 + `winit` + `glyphon`)**:
   - 120 FPS при пружинных анимациях и **0% CPU / 0% GPU** в покое (`ControlFlow::Wait`).
   - Резидентная память в простое — **~17–30 МБ Working Set**, вес бинарника **~5 МБ** (грузит строго `Segoe UI` и `Consolas` вместо всех системных шрифтов Windows).
-- **Чистый интерфейс Kinetic Spine**:
-  - Боковой выезжающий «позвоночник» с 4 приложениями (**Antigravity**, **Gemini Desktop**, **Google Chrome**, **Happ**) и просторная рабочая область без таскбара, иконок и визуального шума.
-  - **Выбор ИИ и установка в 1 клик (без браузера)**: прямо в интерфейсе можно переключить и тихо скачать с официальных источников альтернативы для обоих ИИ-слотов:
-    - **Слот 1 (AI IDE / Код-агент)**: `Antigravity` (`Google.Antigravity`), `Claude Code` (`Anthropic.ClaudeCode`), `Codex` (`OpenAI.Codex`), `Cursor` (`Anysphere.Cursor`), `Windsurf` (`Codeium.Windsurf`), `VS Code` (`Microsoft.VisualStudioCode`), `Zed` (`ZedIndustries.Zed`).
-    - **Слот 2 (ИИ-ассистент)**: `Gemini` (`Google.GeminiDesktop`), `Claude` (`Anthropic.Claude`), `ChatGPT` (`OpenAI.ChatGPT`), `LM Studio` (`ElementLabs.LMStudio`), `Cherry Studio` (`kangfenmao.CherryStudio`).
-    - **Слоты 3–4**: `Chrome` (`Google.Chrome`) и `Happ` (`Happ.Happ`) — с прямым официальным `.exe` fallback.
+- **Чистый интерфейс Kinetic Spine (5 ролей по умолчанию)**:
+  - Боковой выезжающий «позвоночник» на 5 чистых ролей (**ИИ-агент** · **Редактор кода** · **Десктоп ИИ** · **Браузер** · **VPN и прокси**; по умолчанию: Antigravity, VS Code, Gemini, Chrome, Happ) и просторная рабочая область без таскбара, иконок и визуального шума.
+  - **Отдельная панель «Настройки» — выбор и 1-клик установка без браузера**:
+    - **ИИ-агент (`Alt+1`)**: `Antigravity`, `Claude Code`, `Codex`, `Cursor`, `Windsurf`.
+    - **Редактор кода (`Alt+2`)**: `VS Code`, `PyCharm`, `Zed`, `Cursor`, `Windsurf`.
+    - **Десктоп ИИ (`Alt+3`)**: `Gemini`, `Claude`, `ChatGPT`, `LM Studio`, `Cherry Studio`.
+    - **Браузер (`Alt+4`)**: `Chrome`, `Brave`, `Zen Browser`, `Comet`.
+    - **VPN и прокси (`Alt+5`)**: `Happ`, `Hiddify`, `v2rayN`, `AmneziaVPN`.
+    - **Инструменты разработчика (вкладка в Настройках)**: `Git`, `GitHub CLI`, `Node.js LTS`, `Bun`, `uv (Python)`, `Rust`, `Ollama`, `Windows Terminal`, `Figma`, `Bruno API` — все ставятся тихо в 1 клик через официальный `winget`.
 - **Отдельный динамический диск `V:\` на 50 ГБ (VHDX)**:
   - Идемпотентно создаётся и монтируется как `V:\` (`V:\projects`, `V:\chrome-profile`, `V:\vibe-os`).
   - Chrome запускается с изолированным чистым профилем `--user-data-dir=V:\chrome-profile`, не таща лишние вкладки и расширения из основной Windows.
@@ -30,7 +33,7 @@
 | Хоткей | Действие |
 |---|---|
 | `Win` (короткое нажатие) / верхний левый угол | Вернуть VibeOS поверх окон |
-| `Alt+1` / `Alt+2` / `Alt+3` / `Alt+4` | Фокус / запуск Antigravity, Gemini, Chrome, Happ |
+| `Alt+1` .. `Alt+5` | Фокус / запуск: ИИ-агент, Редактор кода, Десктоп ИИ, Браузер, VPN |
 | `Alt+Space` | Палитра команд и микро-терминал (`git`, `cargo`, `npm`, поиск на `V:\`) |
 | `Ctrl+Alt+Shift+Backspace` | Аварийный выход и полный возврат Windows |
 

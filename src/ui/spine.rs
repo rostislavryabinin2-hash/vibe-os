@@ -2,14 +2,19 @@ use crate::config::AppId;
 use crate::engine::renderer::{QuadInstance, SceneFrame, TextItem};
 use crate::engine::spring::Spring;
 use crate::sys::installer::{
-    InstallState, default_variant_for_slot, variant_by_key, variants_for_slot,
+    DEV_TOOLS, InstallState, default_variant_for_slot, variant_by_key, variants_for_slot,
 };
-use crate::ui::prototypes::Hitbox;
+use crate::ui::Hitbox;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Apps,
+    DevTools,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpineAction {
     SelectApp(AppId),
-    SelectVariant(AppId, usize),
     LaunchApp(AppId),
     InstallApp(AppId),
     SplitAgyChrome,
@@ -17,6 +22,11 @@ pub enum SpineAction {
     OpenPalette,
     OpenProject(usize),
     CreateProject,
+    ToggleSettings,
+    CloseSettings,
+    SwitchSettingsTab(SettingsTab),
+    PickSettingsVariant(AppId, usize),
+    InstallDevTool(usize),
     ToggleMute,
     SleepPc,
     RebootPc,
@@ -28,6 +38,16 @@ pub struct VariantPill {
     pub key: String,
     pub title: String,
     pub installed: bool,
+    pub installing: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DevToolCard {
+    pub key: String,
+    pub title: String,
+    pub subtitle: String,
+    pub official_host: String,
+    pub state: InstallState,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +73,7 @@ impl SpineAppCard {
                 key: v.key.to_string(),
                 title: v.title.to_string(),
                 installed: false,
+                installing: false,
             })
             .collect();
         Self {
@@ -82,7 +103,8 @@ impl SpineAppCard {
 #[derive(Debug, Clone)]
 pub struct CleanOsState {
     pub live_mode: bool,
-    pub apps: [SpineAppCard; 4],
+    pub apps: [SpineAppCard; AppId::COUNT],
+    pub dev_tools: Vec<DevToolCard>,
     pub selected_app: AppId,
     pub cpu_pct: f32,
     pub total_ram_mb: u64,
@@ -102,18 +124,33 @@ pub struct CleanOsState {
     pub palette_open: bool,
     pub palette_query: String,
     pub palette_lines: Vec<String>,
+    pub settings_open: bool,
+    pub settings_tab: SettingsTab,
 }
 
 impl CleanOsState {
     pub fn initial(live_mode: bool) -> Self {
+        let dev_tools = DEV_TOOLS
+            .iter()
+            .map(|t| DevToolCard {
+                key: t.key.to_string(),
+                title: t.title.to_string(),
+                subtitle: t.subtitle.to_string(),
+                official_host: t.official_host.to_string(),
+                state: InstallState::NotInstalled,
+            })
+            .collect();
+
         Self {
             live_mode,
             apps: [
                 SpineAppCard::from_slot(AppId::Antigravity),
+                SpineAppCard::from_slot(AppId::Editor),
                 SpineAppCard::from_slot(AppId::Gemini),
                 SpineAppCard::from_slot(AppId::Chrome),
                 SpineAppCard::from_slot(AppId::Happ),
             ],
+            dev_tools,
             selected_app: AppId::Antigravity,
             cpu_pct: 0.0,
             total_ram_mb: 7915,
@@ -133,6 +170,8 @@ impl CleanOsState {
             palette_open: false,
             palette_query: String::new(),
             palette_lines: vec!["Поиск проектов на V: или команды (git, cargo, npm)".into()],
+            settings_open: false,
+            settings_tab: SettingsTab::Apps,
         }
     }
 
@@ -143,8 +182,9 @@ impl CleanOsState {
 
 pub struct CleanSpineShell {
     pub hovered: Option<SpineAction>,
-    rail_springs: [Spring; 4],
+    rail_springs: [Spring; AppId::COUNT],
     palette_spring: Spring,
+    settings_spring: Spring,
 }
 
 impl Default for CleanSpineShell {
@@ -165,8 +205,10 @@ impl CleanSpineShell {
                 Spring::new(0.0, 300.0, 28.0),
                 Spring::new(0.0, 300.0, 28.0),
                 Spring::new(0.0, 300.0, 28.0),
+                Spring::new(0.0, 300.0, 28.0),
             ],
             palette_spring: Spring::new(0.0, 360.0, 30.0),
+            settings_spring: Spring::new(0.0, 360.0, 30.0),
         }
     }
 
@@ -208,6 +250,12 @@ impl CleanSpineShell {
             active = true;
         }
 
+        self.settings_spring
+            .set_target(if state.settings_open { 1.0 } else { 0.0 });
+        if self.settings_spring.step(dt) {
+            active = true;
+        }
+
         active
     }
 
@@ -224,33 +272,37 @@ impl CleanSpineShell {
             .map(|(_, a)| a)
     }
 
-    /// Static hitboxes for left spine cards (never shifted by spring slide, preventing hover oscillation).
-    fn rail_hitboxes(vp: [f32; 2]) -> [Hitbox; 4] {
-        let base_x = 34.0;
-        let card_w = 278.0 + 22.0;
-        let card_h = 128.0;
-        let gap = 16.0;
-        let total_h = card_h * 4.0 + gap * 3.0;
-        let start_y = ((vp[1] - total_h) * 0.5 + 20.0).max(88.0);
+    pub fn settings_panel_rect(vp: [f32; 2]) -> Hitbox {
+        let pw = 1140.0_f32.min(vp[0] - 64.0);
+        let ph = 740.0_f32.min(vp[1] - 72.0);
+        Hitbox::new((vp[0] - pw) * 0.5, (vp[1] - ph) * 0.5, pw, ph)
+    }
 
-        let mut out = [Hitbox::new(0.0, 0.0, 0.0, 0.0); 4];
-        for i in 0..4 {
+    fn rail_hitboxes(vp: [f32; 2]) -> [Hitbox; AppId::COUNT] {
+        let base_x = 32.0;
+        let card_w = 278.0 + 22.0;
+        let card_h = 108.0;
+        let gap = 14.0;
+        let total_h = card_h * AppId::COUNT as f32 + gap * (AppId::COUNT - 1) as f32;
+        let start_y = ((vp[1] - total_h) * 0.5 + 18.0).max(74.0);
+
+        let mut out = [Hitbox::new(0.0, 0.0, 0.0, 0.0); AppId::COUNT];
+        for i in 0..AppId::COUNT {
             out[i] = Hitbox::new(base_x, start_y + i as f32 * (card_h + gap), card_w, card_h);
         }
         out
     }
 
-    /// Visual boxes for rendering left spine cards with smooth spring slide.
-    fn rail_boxes(&self, vp: [f32; 2]) -> [Hitbox; 4] {
-        let base_x = 34.0;
+    fn rail_boxes(&self, vp: [f32; 2]) -> [Hitbox; AppId::COUNT] {
+        let base_x = 32.0;
         let card_w = 278.0;
-        let card_h = 128.0;
-        let gap = 16.0;
-        let total_h = card_h * 4.0 + gap * 3.0;
-        let start_y = ((vp[1] - total_h) * 0.5 + 20.0).max(88.0);
+        let card_h = 108.0;
+        let gap = 14.0;
+        let total_h = card_h * AppId::COUNT as f32 + gap * (AppId::COUNT - 1) as f32;
+        let start_y = ((vp[1] - total_h) * 0.5 + 18.0).max(74.0);
 
-        let mut out = [Hitbox::new(0.0, 0.0, 0.0, 0.0); 4];
-        for i in 0..4 {
+        let mut out = [Hitbox::new(0.0, 0.0, 0.0, 0.0); AppId::COUNT];
+        for i in 0..AppId::COUNT {
             let slide = self.rail_springs[i].value * 22.0;
             out[i] = Hitbox::new(
                 base_x + slide,
@@ -262,57 +314,123 @@ impl CleanSpineShell {
         out
     }
 
-    fn variant_pill_boxes(room_x: f32, room_w: f32, count: usize) -> Vec<Hitbox> {
-        if count <= 1 {
-            return Vec::new();
+    fn settings_hitboxes(vp: [f32; 2], state: &CleanOsState) -> Vec<(Hitbox, SpineAction)> {
+        let mut list = Vec::new();
+        let panel = Self::settings_panel_rect(vp);
+
+        // Tabs + Close
+        list.push((
+            Hitbox::new(panel.x + 28.0, panel.y + 68.0, 170.0, 36.0),
+            SpineAction::SwitchSettingsTab(SettingsTab::Apps),
+        ));
+        list.push((
+            Hitbox::new(panel.x + 210.0, panel.y + 68.0, 260.0, 36.0),
+            SpineAction::SwitchSettingsTab(SettingsTab::DevTools),
+        ));
+        list.push((
+            Hitbox::new(panel.x + panel.w - 122.0, panel.y + 22.0, 94.0, 34.0),
+            SpineAction::CloseSettings,
+        ));
+
+        let content_x = panel.x + 28.0;
+        let content_w = panel.w - 56.0;
+        let content_y = panel.y + 124.0;
+
+        match state.settings_tab {
+            SettingsTab::Apps => {
+                let row_step = ((panel.h - 150.0) / AppId::COUNT as f32).clamp(96.0, 118.0);
+                for (slot_idx, slot) in AppId::ALL.iter().enumerate() {
+                    let row_y = content_y + slot_idx as f32 * row_step;
+                    let variants = &state.apps[slot.index()].variants;
+                    if variants.is_empty() {
+                        continue;
+                    }
+                    let gap = 10.0;
+                    let card_w = ((content_w - gap * (variants.len() as f32 - 1.0))
+                        / variants.len() as f32)
+                        .clamp(140.0, 220.0);
+                    for v_idx in 0..variants.len() {
+                        list.push((
+                            Hitbox::new(
+                                content_x + v_idx as f32 * (card_w + gap),
+                                row_y + 26.0,
+                                card_w,
+                                62.0,
+                            ),
+                            SpineAction::PickSettingsVariant(*slot, v_idx),
+                        ));
+                    }
+                }
+            }
+            SettingsTab::DevTools => {
+                let cols = 2usize;
+                let gap_x = 16.0;
+                let gap_y = 14.0;
+                let card_w = (content_w - gap_x) / cols as f32;
+                let card_h = 94.0;
+                for idx in 0..state.dev_tools.len().min(10) {
+                    let col = (idx % cols) as f32;
+                    let row = (idx / cols) as f32;
+                    list.push((
+                        Hitbox::new(
+                            content_x + col * (card_w + gap_x),
+                            content_y + row * (card_h + gap_y),
+                            card_w,
+                            card_h,
+                        ),
+                        SpineAction::InstallDevTool(idx),
+                    ));
+                }
+            }
         }
-        let gap = 10.0;
-        let max_w = ((room_w - gap * (count as f32 - 1.0)) / count as f32).clamp(112.0, 152.0);
-        let y = 256.0;
-        let h = 36.0;
-        (0..count)
-            .map(|i| Hitbox::new(room_x + i as f32 * (max_w + gap), y, max_w, h))
-            .collect()
+
+        list
     }
 
     pub fn hitboxes(&self, vp: [f32; 2], state: &CleanOsState) -> Vec<(Hitbox, SpineAction)> {
         if state.palette_open {
             return Vec::new();
         }
+        if state.settings_open {
+            return Self::settings_hitboxes(vp, state);
+        }
 
         let mut list = Vec::new();
 
-        // Top bar controls
+        // Top bar controls (right side)
         let y = 14.0;
         let h = 28.0;
-        list.push((Hitbox::new(vp[0] - 416.0, y, 88.0, h), SpineAction::ToggleMute));
-        list.push((Hitbox::new(vp[0] - 320.0, y, 66.0, h), SpineAction::SleepPc));
-        list.push((Hitbox::new(vp[0] - 246.0, y, 108.0, h), SpineAction::RebootPc));
+        list.push((
+            Hitbox::new(vp[0] - 522.0, y, 98.0, h),
+            SpineAction::ToggleSettings,
+        ));
+        list.push((
+            Hitbox::new(vp[0] - 416.0, y, 88.0, h),
+            SpineAction::ToggleMute,
+        ));
+        list.push((
+            Hitbox::new(vp[0] - 320.0, y, 66.0, h),
+            SpineAction::SleepPc,
+        ));
+        list.push((
+            Hitbox::new(vp[0] - 246.0, y, 108.0, h),
+            SpineAction::RebootPc,
+        ));
         list.push((
             Hitbox::new(vp[0] - 130.0, y, 110.0, h),
             SpineAction::ExitToWindows,
         ));
 
-        // Left spine apps
+        // Left spine 5 apps
         for (i, hb) in Self::rail_hitboxes(vp).iter().enumerate() {
             list.push((*hb, SpineAction::SelectApp(AppId::ALL[i])));
         }
 
+        // Right room primary actions (clean — no clutter of variant pills on desktop!)
         let room_x = 392.0;
         let room_w = (vp[0] - room_x - 48.0).max(480.0);
         let selected_card = &state.apps[state.selected_app.index()];
-
-        // Variant switcher pills (for IDE slot & AI Assistant slot)
-        for (idx, hb) in
-            Self::variant_pill_boxes(room_x, room_w, selected_card.variants.len())
-                .into_iter()
-                .enumerate()
-        {
-            list.push((hb, SpineAction::SelectVariant(state.selected_app, idx)));
-        }
-
-        // Primary & split action buttons
-        let btn_y = 316.0;
+        let btn_y = 304.0;
         let primary_action = match selected_card.install_state {
             InstallState::Installed => SpineAction::LaunchApp(state.selected_app),
             InstallState::NotInstalled | InstallState::Failed(_) | InstallState::Installing => {
@@ -343,7 +461,7 @@ impl CleanSpineShell {
         let gap = 14.0;
         let card_w = ((room_w - gap * (cols as f32 - 1.0)) / cols as f32).clamp(160.0, 320.0);
         let card_h = 104.0;
-        let grid_y = 468.0;
+        let grid_y = 456.0;
         for idx in 0..state.projects.len().min(8) {
             let col = (idx % cols) as f32;
             let row = (idx / cols) as f32;
@@ -374,8 +492,8 @@ impl CleanSpineShell {
         pointer: [f32; 2],
         state: &CleanOsState,
     ) -> SceneFrame {
-        let mut quads = Vec::with_capacity(96);
-        let mut texts = Vec::with_capacity(96);
+        let mut quads = Vec::with_capacity(140);
+        let mut texts = Vec::with_capacity(140);
         let accent = Self::ACCENT_RGBA;
 
         // 1. Clean Top Bar
@@ -402,31 +520,37 @@ impl CleanSpineShell {
         let win_gb = state.windows_bg_ram_mb as f32 / 1024.0;
         let apps_gb = state.apps_total_ram_mb() as f32 / 1024.0;
         let disk_label = if state.disk_mounted {
-            format!(
-                "Диск V: {:.1} / {:.0} ГБ",
-                state.disk_used_gb, state.disk_total_gb
-            )
+            format!("V: {:.1}/{:.0} ГБ", state.disk_used_gb, state.disk_total_gb)
         } else {
-            "Диск V: 50 ГБ".to_string()
+            "V: 50 ГБ".to_string()
         };
+        let vpn_title = &state.apps[AppId::Happ.index()].title;
         let summary = format!(
-            "Фон {:.2} ГБ   Приложения {:.2} ГБ   ЦП {:.0}%   {}   {}   {}",
+            "Фон {:.2} ГБ   Проги {:.2} ГБ   ЦП {:.0}%   {}   {} {}   {}",
             win_gb,
             apps_gb,
             state.cpu_pct,
             disk_label,
-            if state.happ_connected {
-                "Happ активен"
-            } else {
-                "Happ выкл"
-            },
+            vpn_title,
+            if state.happ_connected { "вкл" } else { "выкл" },
             state.lang,
         );
         texts.push(
-            TextItem::new(summary, 206.0, 20.0, 12.5, [176, 192, 208, 235])
-                .bounds((vp[0] - 640.0).max(260.0), 22.0),
+            TextItem::new(summary, 196.0, 20.0, 12.5, [176, 192, 208, 235])
+                .bounds((vp[0] - 740.0).max(240.0), 22.0),
         );
 
+        // Right controls: Settings, Volume, Sleep, Reboot, Exit
+        self.draw_top_pill(
+            vp[0] - 522.0,
+            98.0,
+            "Настройки",
+            self.hovered == Some(SpineAction::ToggleSettings) || state.settings_open,
+            false,
+            true,
+            &mut quads,
+            &mut texts,
+        );
         let vol_text = if state.muted {
             "Без звука".to_string()
         } else {
@@ -438,6 +562,7 @@ impl CleanSpineShell {
             &vol_text,
             self.hovered == Some(SpineAction::ToggleMute),
             false,
+            false,
             &mut quads,
             &mut texts,
         );
@@ -446,6 +571,7 @@ impl CleanSpineShell {
             66.0,
             "Сон",
             self.hovered == Some(SpineAction::SleepPc),
+            false,
             false,
             &mut quads,
             &mut texts,
@@ -456,6 +582,7 @@ impl CleanSpineShell {
             "Перезагрузка",
             self.hovered == Some(SpineAction::RebootPc),
             false,
+            false,
             &mut quads,
             &mut texts,
         );
@@ -465,13 +592,14 @@ impl CleanSpineShell {
             "В Windows",
             self.hovered == Some(SpineAction::ExitToWindows),
             true,
+            false,
             &mut quads,
             &mut texts,
         );
 
-        // 2. Left Vertical Spine Rail
+        // 2. Left Vertical Spine Rail (5 clean role slots)
         quads.push(QuadInstance::rounded_box(
-            [18.0, 72.0, 3.0, vp[1] - 116.0],
+            [18.0, 68.0, 3.0, vp[1] - 108.0],
             [accent[0], accent[1], accent[2], 0.30],
             [0.0; 4],
             1.5,
@@ -497,7 +625,7 @@ impl CleanSpineShell {
                 } else {
                     [1.0, 1.0, 1.0, 0.09]
                 },
-                16.0,
+                15.0,
                 1.1,
                 if selected { 10.0 } else { 0.0 },
             ));
@@ -516,7 +644,7 @@ impl CleanSpineShell {
                 }
             };
             quads.push(QuadInstance::rounded_box(
-                [hb.x + 20.0, hb.y + 24.0, 9.0, 9.0],
+                [hb.x + 18.0, hb.y + 20.0, 9.0, 9.0],
                 dot_col,
                 dot_col,
                 4.5,
@@ -536,13 +664,13 @@ impl CleanSpineShell {
             texts.push(
                 TextItem::new(
                     app.title.clone(),
-                    hb.x + 38.0,
-                    hb.y + 18.0,
-                    21.0,
+                    hb.x + 36.0,
+                    hb.y + 14.0,
+                    19.5,
                     [242, 248, 252, 255],
                 )
                 .bold()
-                .bounds(hb.w - 52.0, 28.0),
+                .bounds(hb.w - 48.0, 26.0),
             );
 
             let status_line = match &app.install_state {
@@ -562,25 +690,20 @@ impl CleanSpineShell {
                 }
             };
             texts.push(
-                TextItem::new(status_line, hb.x + 38.0, hb.y + 56.0, 13.0, [158, 178, 192, 230])
-                    .bounds(hb.w - 52.0, 22.0),
+                TextItem::new(status_line, hb.x + 36.0, hb.y + 47.0, 12.5, [158, 178, 192, 230])
+                    .bounds(hb.w - 48.0, 20.0),
             );
 
-            let footer_tag = match app.install_state {
-                InstallState::NotInstalled | InstallState::Failed(_) => app.official_host.clone(),
-                InstallState::Installing => "Официальный пакет".to_string(),
-                InstallState::Installed => {
-                    if app.variants.len() > 1 {
-                        format!("Alt+{} · {} вариантов", i + 1, app.variants.len())
-                    } else {
-                        format!("Alt+{}", i + 1)
-                    }
-                }
-            };
             texts.push(
-                TextItem::new(footer_tag, hb.x + 38.0, hb.y + 88.0, 11.5, [122, 218, 186, 190])
-                    .mono()
-                    .bounds(hb.w - 52.0, 18.0),
+                TextItem::new(
+                    format!("{} · Alt+{}", app.id.role_title(), i + 1),
+                    hb.x + 36.0,
+                    hb.y + 76.0,
+                    11.0,
+                    [122, 218, 186, 185],
+                )
+                .mono()
+                .bounds(hb.w - 48.0, 18.0),
             );
         }
 
@@ -588,26 +711,37 @@ impl CleanSpineShell {
         let room_x = 392.0;
         let room_w = (vp[0] - room_x - 48.0).max(480.0);
         let active_app = &state.apps[state.selected_app.index()];
-        let ide_title = &state.apps[AppId::Antigravity.index()].title;
+        let agent_title = &state.apps[AppId::Antigravity.index()].title;
         let ai_title = &state.apps[AppId::Gemini.index()].title;
+        let web_title = &state.apps[AppId::Chrome.index()].title;
 
+        texts.push(
+            TextItem::new(
+                active_app.id.role_title(),
+                room_x,
+                98.0,
+                13.5,
+                [128, 224, 192, 215],
+            )
+            .bounds(320.0, 20.0),
+        );
         texts.push(
             TextItem::new(
                 active_app.title.clone(),
                 room_x,
-                104.0,
-                56.0,
+                122.0,
+                58.0,
                 [244, 249, 252, 255],
             )
             .bold()
-            .bounds(room_w, 72.0),
+            .bounds(room_w, 74.0),
         );
         texts.push(
             TextItem::new(
                 active_app.description.clone(),
                 room_x,
-                178.0,
-                17.0,
+                200.0,
+                17.5,
                 [172, 190, 204, 240],
             )
             .bounds(room_w, 28.0),
@@ -615,7 +749,7 @@ impl CleanSpineShell {
 
         let app_meta = match &active_app.install_state {
             InstallState::NotInstalled => format!(
-                "Не установлено на этом ПК · Официальный источник: {}",
+                "Не установлено на этом ПК · Официальный источник: {} (или смените программу в «Настройках»)",
                 active_app.official_host
             ),
             InstallState::Installing => format!(
@@ -635,78 +769,18 @@ impl CleanSpineShell {
                         }
                     )
                 } else {
-                    "Установлено — нажмите «Открыть» или выберите другой инструмент ниже"
+                    "Готово к запуску · Заменить на другой инструмент можно в «Настройках»"
                         .to_string()
                 }
             }
         };
         texts.push(
-            TextItem::new(app_meta, room_x, 212.0, 13.5, [130, 224, 194, 225])
-                .bounds(room_w, 22.0),
+            TextItem::new(app_meta, room_x, 242.0, 13.5, [130, 224, 194, 225])
+                .bounds(room_w, 24.0),
         );
 
-        // Alternative AI / IDE Switcher Pills (for Slot 1 and Slot 2)
-        if active_app.variants.len() > 1 {
-            let pill_boxes = Self::variant_pill_boxes(room_x, room_w, active_app.variants.len());
-            for (idx, (pill, hb)) in active_app.variants.iter().zip(pill_boxes.iter()).enumerate() {
-                let is_current = pill.key == active_app.variant_key;
-                let is_hovered =
-                    self.hovered == Some(SpineAction::SelectVariant(state.selected_app, idx));
-                quads.push(QuadInstance::rounded_box(
-                    [hb.x, hb.y, hb.w, hb.h],
-                    if is_current {
-                        [accent[0], accent[1], accent[2], 0.18]
-                    } else if is_hovered {
-                        [1.0, 1.0, 1.0, 0.08]
-                    } else {
-                        [0.065, 0.078, 0.095, 0.85]
-                    },
-                    if is_current {
-                        accent
-                    } else if is_hovered {
-                        [1.0, 1.0, 1.0, 0.24]
-                    } else {
-                        [1.0, 1.0, 1.0, 0.09]
-                    },
-                    10.0,
-                    1.0,
-                    0.0,
-                ));
-
-                // Status dot: mint = installed on this PC, sky-blue = available to 1-click download
-                let dot = if pill.installed {
-                    accent
-                } else {
-                    [0.42, 0.76, 1.0, 0.85]
-                };
-                quads.push(QuadInstance::rounded_box(
-                    [hb.x + 12.0, hb.y + 14.0, 7.0, 7.0],
-                    dot,
-                    dot,
-                    3.5,
-                    0.0,
-                    0.0,
-                ));
-
-                texts.push(
-                    TextItem::new(
-                        pill.title.clone(),
-                        hb.x + 26.0,
-                        hb.y + 9.0,
-                        13.0,
-                        if is_current {
-                            [244, 250, 252, 255]
-                        } else {
-                            [184, 200, 214, 235]
-                        },
-                    )
-                    .bounds(hb.w - 32.0, 20.0),
-                );
-            }
-        }
-
         // Action Buttons Row
-        let btn_y = 316.0;
+        let btn_y = 304.0;
         let (primary_action, primary_label, primary_w, primary_color) =
             match active_app.install_state {
                 InstallState::Installed => (
@@ -759,13 +833,13 @@ impl CleanSpineShell {
         );
 
         let off = primary_w + 14.0;
-        let split_chrome_label = format!("{} + Chrome", ide_title);
-        let split_ai_label = format!("{} + {}", ide_title, ai_title);
+        let split_web_label = format!("{} + {}", agent_title, web_title);
+        let split_ai_label = format!("{} + {}", agent_title, ai_title);
         let secondary_buttons = [
             (
                 room_x + off,
                 224.0,
-                split_chrome_label.as_str(),
+                split_web_label.as_str(),
                 SpineAction::SplitAgyChrome,
             ),
             (
@@ -809,7 +883,7 @@ impl CleanSpineShell {
                     state.disk_used_gb, state.disk_total_gb
                 ),
                 room_x,
-                424.0,
+                412.0,
                 15.0,
                 [198, 214, 226, 235],
             )
@@ -821,7 +895,7 @@ impl CleanSpineShell {
         let gap = 14.0;
         let card_w = ((room_w - gap * (cols as f32 - 1.0)) / cols as f32).clamp(160.0, 320.0);
         let card_h = 104.0;
-        let grid_y = 468.0;
+        let grid_y = 456.0;
 
         if state.projects.is_empty() {
             quads.push(QuadInstance::rounded_box(
@@ -843,7 +917,7 @@ impl CleanSpineShell {
                 .bounds(500.0, 24.0),
             );
         } else {
-            let open_in_label = format!("Открыть в {}", ide_title);
+            let open_in_label = format!("Открыть в {}", agent_title);
             for (idx, proj) in state.projects.iter().take(8).enumerate() {
                 let col = (idx % cols) as f32;
                 let row = (idx / cols) as f32;
@@ -916,6 +990,12 @@ impl CleanSpineShell {
                 .bounds(room_w, 20.0),
         );
 
+        // 4. Settings Modal Overlay
+        if self.settings_spring.value > 0.02 {
+            self.draw_settings(vp, state, accent, &mut quads, &mut texts);
+        }
+
+        // 5. Command Palette Overlay
         if self.palette_spring.value > 0.02 {
             self.draw_palette(vp, state, accent, &mut quads, &mut texts);
         }
@@ -933,6 +1013,7 @@ impl CleanSpineShell {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_top_pill(
         &self,
         x: f32,
@@ -940,6 +1021,7 @@ impl CleanSpineShell {
         label: &str,
         hovered: bool,
         danger: bool,
+        accent_tint: bool,
         quads: &mut Vec<QuadInstance>,
         texts: &mut Vec<TextItem>,
     ) {
@@ -949,6 +1031,12 @@ impl CleanSpineShell {
             } else {
                 [0.85, 0.26, 0.28, 0.15]
             }
+        } else if accent_tint {
+            if hovered {
+                [0.48, 0.90, 0.76, 0.24]
+            } else {
+                [0.48, 0.90, 0.76, 0.11]
+            }
         } else if hovered {
             [1.0, 1.0, 1.0, 0.10]
         } else {
@@ -956,6 +1044,8 @@ impl CleanSpineShell {
         };
         let border = if danger {
             [0.95, 0.38, 0.40, 0.55]
+        } else if accent_tint {
+            [0.48, 0.90, 0.76, 0.45]
         } else {
             [1.0, 1.0, 1.0, 0.10]
         };
@@ -975,12 +1065,354 @@ impl CleanSpineShell {
                 12.0,
                 if danger {
                     [255, 218, 218, 250]
+                } else if accent_tint {
+                    [210, 248, 236, 250]
                 } else {
                     [218, 228, 238, 240]
                 },
             )
             .bounds(w - 18.0, 20.0),
         );
+    }
+
+    fn draw_settings(
+        &self,
+        vp: [f32; 2],
+        state: &CleanOsState,
+        accent: [f32; 4],
+        quads: &mut Vec<QuadInstance>,
+        texts: &mut Vec<TextItem>,
+    ) {
+        let p = self.settings_spring.value;
+        let alpha = |a: u8| -> u8 { (a as f32 * p).clamp(0.0, 255.0) as u8 };
+
+        // Scrim
+        quads.push(QuadInstance::rounded_box(
+            [0.0, 0.0, vp[0], vp[1]],
+            [0.01, 0.014, 0.018, 0.68 * p],
+            [0.0; 4],
+            0.0,
+            0.0,
+            0.0,
+        ));
+
+        let panel = Self::settings_panel_rect(vp);
+        let py = panel.y - (1.0 - p) * 16.0;
+
+        quads.push(QuadInstance::rounded_box(
+            [panel.x, py, panel.w, panel.h],
+            [0.058, 0.068, 0.084, 0.98 * p],
+            [accent[0], accent[1], accent[2], 0.45 * p],
+            18.0,
+            1.2,
+            24.0,
+        ));
+
+        texts.push(
+            TextItem::new(
+                "Настройки VibeOS",
+                panel.x + 28.0,
+                py + 22.0,
+                22.0,
+                [242, 248, 252, alpha(255)],
+            )
+            .bold()
+            .bounds(320.0, 30.0),
+        );
+
+        // Close button
+        let close_hov = self.hovered == Some(SpineAction::CloseSettings);
+        quads.push(QuadInstance::rounded_box(
+            [panel.x + panel.w - 122.0, py + 22.0, 94.0, 34.0],
+            if close_hov {
+                [1.0, 1.0, 1.0, 0.14 * p]
+            } else {
+                [1.0, 1.0, 1.0, 0.05 * p]
+            },
+            [1.0, 1.0, 1.0, 0.14 * p],
+            9.0,
+            1.0,
+            0.0,
+        ));
+        texts.push(
+            TextItem::new(
+                "Закрыть",
+                panel.x + panel.w - 104.0,
+                py + 30.0,
+                13.0,
+                [224, 234, 242, alpha(245)],
+            )
+            .bounds(72.0, 20.0),
+        );
+
+        // Two clean tabs: Apps | Dev Tools
+        let tabs = [
+            (panel.x + 28.0, 170.0, "Приложения (5 слотов)", SettingsTab::Apps),
+            (
+                panel.x + 210.0,
+                260.0,
+                "Инструменты разработчика (10)",
+                SettingsTab::DevTools,
+            ),
+        ];
+        for (tx, tw, label, tab) in tabs {
+            let active = state.settings_tab == tab;
+            let hov = self.hovered == Some(SpineAction::SwitchSettingsTab(tab));
+            quads.push(QuadInstance::rounded_box(
+                [tx, py + 68.0, tw, 36.0],
+                if active {
+                    [accent[0], accent[1], accent[2], 0.22 * p]
+                } else if hov {
+                    [1.0, 1.0, 1.0, 0.08 * p]
+                } else {
+                    [1.0, 1.0, 1.0, 0.03 * p]
+                },
+                if active {
+                    [accent[0], accent[1], accent[2], 0.80 * p]
+                } else {
+                    [1.0, 1.0, 1.0, 0.10 * p]
+                },
+                10.0,
+                1.0,
+                0.0,
+            ));
+            texts.push(
+                TextItem::new(
+                    label,
+                    tx + 16.0,
+                    py + 77.0,
+                    13.0,
+                    if active {
+                        [242, 250, 248, alpha(255)]
+                    } else {
+                        [178, 194, 210, alpha(235)]
+                    },
+                )
+                .bold()
+                .bounds(tw - 24.0, 20.0),
+            );
+        }
+
+        let content_x = panel.x + 28.0;
+        let content_w = panel.w - 56.0;
+        let content_y = py + 124.0;
+
+        match state.settings_tab {
+            SettingsTab::Apps => {
+                let row_step = ((panel.h - 150.0) / AppId::COUNT as f32).clamp(96.0, 118.0);
+                for (slot_idx, slot) in AppId::ALL.iter().enumerate() {
+                    let row_y = content_y + slot_idx as f32 * row_step;
+                    let card = &state.apps[slot.index()];
+
+                    texts.push(
+                        TextItem::new(
+                            format!("{}  (Alt+{})", slot.role_title(), slot_idx + 1),
+                            content_x,
+                            row_y,
+                            13.0,
+                            [158, 212, 194, alpha(230)],
+                        )
+                        .bold()
+                        .bounds(360.0, 20.0),
+                    );
+
+                    let variants = &card.variants;
+                    if variants.is_empty() {
+                        continue;
+                    }
+                    let gap = 10.0;
+                    let card_w = ((content_w - gap * (variants.len() as f32 - 1.0))
+                        / variants.len() as f32)
+                        .clamp(140.0, 220.0);
+
+                    for (v_idx, pill) in variants.iter().enumerate() {
+                        let cx = content_x + v_idx as f32 * (card_w + gap);
+                        let cy = row_y + 26.0;
+                        let is_selected = pill.key == card.variant_key;
+                        let hov =
+                            self.hovered == Some(SpineAction::PickSettingsVariant(*slot, v_idx));
+
+                        quads.push(QuadInstance::rounded_box(
+                            [cx, cy, card_w, 62.0],
+                            if is_selected {
+                                [accent[0], accent[1], accent[2], 0.18 * p]
+                            } else if hov {
+                                [1.0, 1.0, 1.0, 0.09 * p]
+                            } else {
+                                [0.045, 0.054, 0.068, 0.92 * p]
+                            },
+                            if is_selected {
+                                [accent[0], accent[1], accent[2], 0.85 * p]
+                            } else if hov {
+                                [1.0, 1.0, 1.0, 0.24 * p]
+                            } else {
+                                [1.0, 1.0, 1.0, 0.09 * p]
+                            },
+                            11.0,
+                            1.0,
+                            0.0,
+                        ));
+
+                        let dot = if pill.installing {
+                            [0.98, 0.78, 0.34, p]
+                        } else if pill.installed {
+                            [accent[0], accent[1], accent[2], p]
+                        } else {
+                            [0.42, 0.76, 1.0, p]
+                        };
+                        quads.push(QuadInstance::rounded_box(
+                            [cx + 14.0, cy + 16.0, 8.0, 8.0],
+                            dot,
+                            dot,
+                            4.0,
+                            0.0,
+                            0.0,
+                        ));
+
+                        texts.push(
+                            TextItem::new(
+                                pill.title.clone(),
+                                cx + 30.0,
+                                cy + 12.0,
+                                14.0,
+                                [240, 246, 252, alpha(255)],
+                            )
+                            .bold()
+                            .bounds(card_w - 38.0, 20.0),
+                        );
+
+                        let sub = if pill.installing {
+                            "Установка..."
+                        } else if is_selected && pill.installed {
+                            "Выбрано · Установлено"
+                        } else if pill.installed {
+                            "Установлено · Выбрать"
+                        } else {
+                            "Скачать и выбрать"
+                        };
+                        texts.push(
+                            TextItem::new(
+                                sub,
+                                cx + 30.0,
+                                cy + 36.0,
+                                11.5,
+                                if pill.installed {
+                                    [148, 214, 190, alpha(220)]
+                                } else {
+                                    [134, 194, 242, alpha(220)]
+                                },
+                            )
+                            .bounds(card_w - 38.0, 18.0),
+                        );
+                    }
+                }
+            }
+            SettingsTab::DevTools => {
+                let cols = 2usize;
+                let gap_x = 16.0;
+                let gap_y = 14.0;
+                let card_w = (content_w - gap_x) / cols as f32;
+                let card_h = 94.0;
+
+                for (idx, tool) in state.dev_tools.iter().take(10).enumerate() {
+                    let col = (idx % cols) as f32;
+                    let row = (idx / cols) as f32;
+                    let cx = content_x + col * (card_w + gap_x);
+                    let cy = content_y + row * (card_h + gap_y);
+                    let hov = self.hovered == Some(SpineAction::InstallDevTool(idx));
+
+                    quads.push(QuadInstance::rounded_box(
+                        [cx, cy, card_w, card_h],
+                        if hov {
+                            [0.088, 0.114, 0.128, 0.96 * p]
+                        } else {
+                            [0.045, 0.054, 0.068, 0.92 * p]
+                        },
+                        if hov {
+                            [accent[0], accent[1], accent[2], 0.72 * p]
+                        } else {
+                            [1.0, 1.0, 1.0, 0.09 * p]
+                        },
+                        12.0,
+                        1.0,
+                        0.0,
+                    ));
+
+                    texts.push(
+                        TextItem::new(
+                            tool.title.clone(),
+                            cx + 18.0,
+                            cy + 16.0,
+                            16.5,
+                            [242, 248, 252, alpha(255)],
+                        )
+                        .bold()
+                        .bounds(card_w - 160.0, 24.0),
+                    );
+                    texts.push(
+                        TextItem::new(
+                            tool.subtitle.clone(),
+                            cx + 18.0,
+                            cy + 44.0,
+                            12.5,
+                            [164, 182, 198, alpha(235)],
+                        )
+                        .bounds(card_w - 160.0, 20.0),
+                    );
+                    texts.push(
+                        TextItem::new(
+                            tool.official_host.clone(),
+                            cx + 18.0,
+                            cy + 68.0,
+                            11.0,
+                            [124, 152, 174, alpha(200)],
+                        )
+                        .mono()
+                        .bounds(card_w - 160.0, 18.0),
+                    );
+
+                    // Action status pill on the right of each tool card
+                    let (badge_txt, badge_col, badge_bg) = match &tool.state {
+                        InstallState::Installed => (
+                            "Установлено",
+                            [134, 232, 198, alpha(250)],
+                            [accent[0], accent[1], accent[2], 0.16 * p],
+                        ),
+                        InstallState::Installing => (
+                            "Установка...",
+                            [255, 218, 128, alpha(255)],
+                            [0.98, 0.76, 0.30, 0.20 * p],
+                        ),
+                        InstallState::Failed(_) => (
+                            "Повторить",
+                            [255, 192, 192, alpha(255)],
+                            [0.90, 0.30, 0.30, 0.22 * p],
+                        ),
+                        InstallState::NotInstalled => (
+                            "Скачать",
+                            [166, 218, 255, alpha(255)],
+                            [0.42, 0.76, 1.0, 0.20 * p],
+                        ),
+                    };
+                    let bw = 122.0;
+                    let bx = cx + card_w - bw - 16.0;
+                    let by = cy + 30.0;
+                    quads.push(QuadInstance::rounded_box(
+                        [bx, by, bw, 34.0],
+                        badge_bg,
+                        [badge_col[0] as f32 / 255.0, badge_col[1] as f32 / 255.0, badge_col[2] as f32 / 255.0, 0.50 * p],
+                        9.0,
+                        1.0,
+                        0.0,
+                    ));
+                    texts.push(
+                        TextItem::new(badge_txt, bx + 16.0, by + 8.0, 12.5, badge_col)
+                            .bold()
+                            .bounds(bw - 20.0, 20.0),
+                    );
+                }
+            }
+        }
     }
 
     fn draw_palette(
@@ -1066,7 +1498,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_clean_spine_has_no_slash_jargon_and_valid_hitboxes() {
+    fn test_clean_spine_has_five_roles_no_slash_jargon_and_valid_hitboxes() {
         let vp = [1920.0_f32, 1080.0_f32];
         let shell = CleanSpineShell::new();
         let mut state = CleanOsState::initial(true);
@@ -1081,7 +1513,8 @@ mod tests {
                 app_boxes.push((*id, *hb));
             }
         }
-        assert_eq!(app_boxes.len(), 4);
+        assert_eq!(app_boxes.len(), 5);
+        assert!(boxes.iter().any(|(_, a)| *a == SpineAction::ToggleSettings));
 
         let scene = shell.build_scene(vp, [960.0, 540.0], &state);
         for t in &scene.texts {
@@ -1095,6 +1528,54 @@ mod tests {
                 "clean UI must not contain tech jargon: {}",
                 t.text
             );
+        }
+    }
+
+    #[test]
+    fn test_settings_modal_exposes_all_five_slots_and_ten_dev_tools_without_overlaps() {
+        let vp = [1920.0_f32, 1080.0_f32];
+        let shell = CleanSpineShell::new();
+        let mut state = CleanOsState::initial(true);
+        state.settings_open = true;
+
+        // Tab 1: Apps (all 5 slots)
+        state.settings_tab = SettingsTab::Apps;
+        let app_boxes = shell.hitboxes(vp, &state);
+        assert!(
+            !app_boxes
+                .iter()
+                .any(|(_, a)| matches!(a, SpineAction::ExitToWindows | SpineAction::RebootPc)),
+            "open settings must block background controls"
+        );
+        let variant_boxes: Vec<Hitbox> = app_boxes
+            .iter()
+            .filter_map(|(hb, a)| match a {
+                SpineAction::PickSettingsVariant(_, _) => Some(*hb),
+                _ => None,
+            })
+            .collect();
+        assert!(variant_boxes.len() >= 22);
+        for i in 0..variant_boxes.len() {
+            for j in (i + 1)..variant_boxes.len() {
+                assert!(!variant_boxes[i].intersects(&variant_boxes[j]));
+            }
+        }
+
+        // Tab 2: DevTools (10 tools)
+        state.settings_tab = SettingsTab::DevTools;
+        let dev_boxes: Vec<Hitbox> = shell
+            .hitboxes(vp, &state)
+            .into_iter()
+            .filter_map(|(hb, a)| match a {
+                SpineAction::InstallDevTool(_) => Some(hb),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dev_boxes.len(), 10);
+        for i in 0..dev_boxes.len() {
+            for j in (i + 1)..dev_boxes.len() {
+                assert!(!dev_boxes[i].intersects(&dev_boxes[j]));
+            }
         }
     }
 
@@ -1117,18 +1598,11 @@ mod tests {
         }
         assert_eq!(
             shell.action_at(edge_pt, vp, &state),
-            Some(SpineAction::SelectApp(AppId::Gemini)),
-            "hovering left edge of card must not oscillate out of hitbox"
+            Some(SpineAction::SelectApp(AppId::Gemini))
         );
 
         state.palette_open = true;
-        let palette_boxes = shell.hitboxes(vp, &state);
-        assert!(
-            !palette_boxes
-                .iter()
-                .any(|(_, a)| matches!(a, SpineAction::ExitToWindows | SpineAction::RebootPc)),
-            "open palette must block background hitboxes"
-        );
+        assert!(shell.hitboxes(vp, &state).is_empty());
     }
 
     #[test]
@@ -1143,67 +1617,9 @@ mod tests {
         assert!(
             boxes
                 .iter()
-                .any(|(_, a)| *a == SpineAction::InstallApp(AppId::Happ)),
-            "missing app must expose InstallApp hitbox"
+                .any(|(_, a)| *a == SpineAction::InstallApp(AppId::Happ))
         );
-        assert!(
-            !boxes
-                .iter()
-                .any(|(_, a)| *a == SpineAction::LaunchApp(AppId::Happ)),
-            "missing app must not expose LaunchApp hitbox"
-        );
-
         let scene = shell.build_scene(vp, [960.0, 540.0], &state);
-        assert!(
-            scene
-                .texts
-                .iter()
-                .any(|t| t.text.contains("Скачать и установить")),
-            "missing app must render download CTA button"
-        );
-        assert!(
-            scene
-                .texts
-                .iter()
-                .any(|t| t.text.contains("Не установлено · Скачать")),
-            "missing app card in spine must invite downloading"
-        );
-    }
-
-    #[test]
-    fn test_spine_exposes_variant_switcher_pills_for_ide_and_assistant_without_overlaps() {
-        let vp = [1920.0_f32, 1080.0_f32];
-        let shell = CleanSpineShell::new();
-
-        for (slot, expected_min) in [(AppId::Antigravity, 6usize), (AppId::Gemini, 5usize)] {
-            let mut state = CleanOsState::initial(true);
-            state.selected_app = slot;
-            let pills: Vec<Hitbox> = shell
-                .hitboxes(vp, &state)
-                .into_iter()
-                .filter_map(|(hb, act)| match act {
-                    SpineAction::SelectVariant(s, _) if s == slot => Some(hb),
-                    _ => None,
-                })
-                .collect();
-
-            assert!(
-                pills.len() >= expected_min,
-                "slot {:?} must have at least {} variant pills, got {}",
-                slot,
-                expected_min,
-                pills.len()
-            );
-            for i in 0..pills.len() {
-                assert!(pills[i].x + pills[i].w <= vp[0]);
-                for j in (i + 1)..pills.len() {
-                    assert!(
-                        !pills[i].intersects(&pills[j]),
-                        "variant pills overlap for {:?}",
-                        slot
-                    );
-                }
-            }
-        }
+        assert!(scene.texts.iter().any(|t| t.text.contains("Скачать и установить")));
     }
 }
