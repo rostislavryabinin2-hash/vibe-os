@@ -1,0 +1,56 @@
+[package]
+name = "vibe-os"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "vibe_os"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vibe-os"
+path = "src/main.rs"
+
+[[bin]]
+name = "vibe-watchdog"
+path = "src/bin/vibe_watchdog.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "1.0"
+winit = "0.30"
+wgpu = { version = "30.0", default-features = false, features = ["dx12", "wgsl"] }
+glyphon = "0.12"
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Dwm",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
