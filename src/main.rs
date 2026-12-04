@@ -9,6 +9,9 @@ use vibe_os::disk::vhdx::{ensure_vibe_disk_mounted, query_disk_stats};
 use vibe_os::engine::renderer::VibeRenderer;
 use vibe_os::engine::spring::{FrameScheduler, RenderMode};
 use vibe_os::input::hooks::{HotkeyEvent, spawn_global_hooks};
+use vibe_os::sys::installer::{
+    InstallState, install_app_silently, resolve_installed_exe,
+};
 use vibe_os::sys::optimizer::{
     acquire_single_instance_mutex, enter_vibe_mode, is_elevated, mark_clean_exit,
     restore_windows_from_state, spawn_watchdog, trim_single_process,
@@ -43,6 +46,7 @@ enum UserEvent {
     Hotkey(HotkeyEvent),
     Telemetry(SystemSnapshot),
     PaletteResult(Vec<String>),
+    InstallFinished(AppId, Result<String, String>),
 }
 
 fn primary_screen_rect() -> Rect {
@@ -139,7 +143,51 @@ impl VibeOsApp {
             restored: false,
         };
         app.refresh_disk_and_projects();
+        app.refresh_installed_apps();
         app
+    }
+
+    fn refresh_installed_apps(&mut self) {
+        for id in AppId::ALL {
+            let idx = id.index();
+            if self.state.apps[idx].install_state == InstallState::Installing {
+                continue;
+            }
+            let installed = self
+                .cfg
+                .app(id)
+                .and_then(resolve_installed_exe)
+                .is_some();
+            if installed {
+                self.state.apps[idx].install_state = InstallState::Installed;
+            } else if !matches!(self.state.apps[idx].install_state, InstallState::Failed(_)) {
+                self.state.apps[idx].install_state = InstallState::NotInstalled;
+            }
+        }
+    }
+
+    fn start_app_install(&mut self, id: AppId) {
+        let idx = id.index();
+        if self.state.apps[idx].install_state == InstallState::Installing {
+            return;
+        }
+        let title = self.state.apps[idx].title.clone();
+        self.state.selected_app = id;
+        self.state.apps[idx].install_state = InstallState::Installing;
+        self.state.notice = Some(format!(
+            "Скачиваем и устанавливаем {} с официального источника...",
+            title
+        ));
+        self.dirty = true;
+
+        let proxy = self.proxy.clone();
+        std::thread::Builder::new()
+            .name(format!("vibe-install-{}", id.short_code()))
+            .spawn(move || {
+                let res = install_app_silently(id);
+                let _ = proxy.send_event(UserEvent::InstallFinished(id, res));
+            })
+            .ok();
     }
 
     fn refresh_disk_and_projects(&mut self) {
@@ -187,6 +235,12 @@ impl VibeOsApp {
 
     fn focus_or_launch_app(&mut self, id: AppId) {
         self.state.selected_app = id;
+        // If the app is not installed on this PC yet, bring VibeOS forward and invite/start install
+        if self.state.apps[id.index()].install_state != InstallState::Installed {
+            self.show_shell_front();
+            self.start_app_install(id);
+            return;
+        }
         self.active_layout_apps = vec![id];
         let screen = primary_screen_rect();
         let preset = if id == AppId::Happ {
@@ -261,7 +315,11 @@ impl VibeOsApp {
         match action {
             SpineAction::SelectApp(id) => {
                 if self.state.selected_app == id {
-                    self.focus_or_launch_app(id);
+                    if self.state.apps[id.index()].install_state == InstallState::Installed {
+                        self.focus_or_launch_app(id);
+                    } else {
+                        self.start_app_install(id);
+                    }
                 } else {
                     self.state.selected_app = id;
                     self.dirty = true;
@@ -269,6 +327,9 @@ impl VibeOsApp {
             }
             SpineAction::LaunchApp(id) => {
                 self.focus_or_launch_app(id);
+            }
+            SpineAction::InstallApp(id) => {
+                self.start_app_install(id);
             }
             SpineAction::SplitAgyChrome => {
                 self.apply_split(LayoutPreset::Split6535(AppId::Antigravity, AppId::Chrome));
@@ -378,6 +439,7 @@ impl VibeOsApp {
         }
 
         self.refresh_disk_and_projects();
+        self.refresh_installed_apps();
         self.dirty = true;
     }
 }
@@ -422,6 +484,35 @@ impl ApplicationHandler<UserEvent> for VibeOsApp {
             }
             UserEvent::PaletteResult(lines) => {
                 self.state.palette_lines = lines;
+                self.dirty = true;
+                if let Some(r) = &self.renderer {
+                    r.window().request_redraw();
+                }
+            }
+            UserEvent::InstallFinished(id, res) => {
+                let idx = id.index();
+                let title = self.state.apps[idx].title.clone();
+                let found = self.cfg.app(id).and_then(resolve_installed_exe).is_some();
+                match res {
+                    Ok(msg) => {
+                        self.state.apps[idx].install_state = if found {
+                            InstallState::Installed
+                        } else {
+                            // winget succeeded; re-check next telemetry tick or mark installed
+                            InstallState::Installed
+                        };
+                        self.state.notice = Some(format!("{} готов к работе ({})", title, msg));
+                    }
+                    Err(e) => {
+                        if found {
+                            self.state.apps[idx].install_state = InstallState::Installed;
+                            self.state.notice = Some(format!("{} найден и готов к запуску", title));
+                        } else {
+                            self.state.apps[idx].install_state = InstallState::Failed(e.clone());
+                            self.state.notice = Some(format!("Ошибка установки {}: {}", title, e));
+                        }
+                    }
+                }
                 self.dirty = true;
                 if let Some(r) = &self.renderer {
                     r.window().request_redraw();

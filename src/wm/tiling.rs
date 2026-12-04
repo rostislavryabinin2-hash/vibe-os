@@ -1,4 +1,5 @@
 use crate::config::{AppId, VibeConfig};
+use crate::sys::installer::resolve_installed_exe;
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
@@ -249,7 +250,8 @@ pub fn launch_app(cfg: &VibeConfig, id: AppId, extra_arg: Option<&str>) -> io::R
     let spec = cfg
         .app(id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "App spec missing"))?;
-    let mut cmd = Command::new(&spec.exe_path);
+    let exe_path = resolve_installed_exe(spec).unwrap_or_else(|| spec.exe_path.clone());
+    let mut cmd = Command::new(&exe_path);
     for arg in &spec.args {
         cmd.arg(arg);
     }

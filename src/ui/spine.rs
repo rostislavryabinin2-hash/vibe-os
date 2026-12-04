@@ -1,12 +1,14 @@
 use crate::config::AppId;
 use crate::engine::renderer::{QuadInstance, SceneFrame, TextItem};
 use crate::engine::spring::Spring;
+use crate::sys::installer::{InstallState, install_source_for};
 use crate::ui::prototypes::Hitbox;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpineAction {
     SelectApp(AppId),
     LaunchApp(AppId),
+    InstallApp(AppId),
     SplitAgyChrome,
     SplitAgyGemini,
     OpenPalette,
@@ -23,6 +25,7 @@ pub struct SpineAppCard {
     pub id: AppId,
     pub title: String,
     pub description: String,
+    pub install_state: InstallState,
     pub running: bool,
     pub eco_diet: bool,
     pub ram_mb: u64,
@@ -62,6 +65,7 @@ impl CleanOsState {
                     id: AppId::Antigravity,
                     title: "Antigravity".into(),
                     description: "Среда разработки с ИИ и агентами".into(),
+                    install_state: InstallState::Installed,
                     running: false,
                     eco_diet: false,
                     ram_mb: 0,
@@ -70,6 +74,7 @@ impl CleanOsState {
                     id: AppId::Gemini,
                     title: "Gemini".into(),
                     description: "Настольный ассистент Gemini".into(),
+                    install_state: InstallState::Installed,
                     running: false,
                     eco_diet: false,
                     ram_mb: 0,
@@ -78,6 +83,7 @@ impl CleanOsState {
                     id: AppId::Chrome,
                     title: "Chrome".into(),
                     description: "Чистый браузер с профилем на диске V:".into(),
+                    install_state: InstallState::Installed,
                     running: false,
                     eco_diet: false,
                     ram_mb: 0,
@@ -86,6 +92,7 @@ impl CleanOsState {
                     id: AppId::Happ,
                     title: "Happ".into(),
                     description: "Прокси-туннель и маршрутизация сети".into(),
+                    install_state: InstallState::Installed,
                     running: false,
                     eco_diet: false,
                     ram_mb: 0,
@@ -274,20 +281,29 @@ impl CleanSpineShell {
         let room_x = 392.0;
         let room_w = (vp[0] - room_x - 48.0).max(480.0);
         let btn_y = 330.0;
+        let selected_card = &state.apps[state.selected_app.index()];
+        let primary_action = match selected_card.install_state {
+            InstallState::Installed => SpineAction::LaunchApp(state.selected_app),
+            InstallState::NotInstalled | InstallState::Failed(_) | InstallState::Installing => {
+                SpineAction::InstallApp(state.selected_app)
+            }
+        };
+        let primary_w = match selected_card.install_state {
+            InstallState::Installed => 176.0,
+            _ => 228.0,
+        };
+        list.push((Hitbox::new(room_x, btn_y, primary_w, 50.0), primary_action));
+        let off = primary_w + 14.0;
         list.push((
-            Hitbox::new(room_x, btn_y, 176.0, 50.0),
-            SpineAction::LaunchApp(state.selected_app),
-        ));
-        list.push((
-            Hitbox::new(room_x + 190.0, btn_y, 224.0, 50.0),
+            Hitbox::new(room_x + off, btn_y, 224.0, 50.0),
             SpineAction::SplitAgyChrome,
         ));
         list.push((
-            Hitbox::new(room_x + 428.0, btn_y, 224.0, 50.0),
+            Hitbox::new(room_x + off + 238.0, btn_y, 224.0, 50.0),
             SpineAction::SplitAgyGemini,
         ));
         list.push((
-            Hitbox::new(room_x + 666.0, btn_y, 194.0, 50.0),
+            Hitbox::new(room_x + off + 476.0, btn_y, 194.0, 50.0),
             SpineAction::OpenPalette,
         ));
 
@@ -452,12 +468,18 @@ impl CleanSpineShell {
             ));
 
             // Quiet status dot
-            let dot_col = if app.eco_diet {
-                [0.98, 0.74, 0.36, 1.0]
-            } else if app.running {
-                accent
-            } else {
-                [0.42, 0.48, 0.56, 0.55]
+            let dot_col = match app.install_state {
+                InstallState::NotInstalled | InstallState::Failed(_) => [0.42, 0.76, 1.0, 0.95],
+                InstallState::Installing => [0.98, 0.80, 0.36, 1.0],
+                InstallState::Installed => {
+                    if app.eco_diet {
+                        [0.98, 0.74, 0.36, 1.0]
+                    } else if app.running {
+                        accent
+                    } else {
+                        [0.42, 0.48, 0.56, 0.55]
+                    }
+                }
             };
             quads.push(QuadInstance::rounded_box(
                 [hb.x + 20.0, hb.y + 24.0, 9.0, 9.0],
@@ -465,7 +487,11 @@ impl CleanSpineShell {
                 dot_col,
                 4.5,
                 0.0,
-                if app.running { 5.0 } else { 0.0 },
+                if app.running || matches!(app.install_state, InstallState::NotInstalled | InstallState::Installing) {
+                    5.0
+                } else {
+                    0.0
+                },
             ));
 
             texts.push(
@@ -480,30 +506,44 @@ impl CleanSpineShell {
                 .bounds(hb.w - 52.0, 28.0),
             );
 
-            let status_line = if app.running {
-                if app.eco_diet {
-                    format!("{} МБ · Эконом-режим", app.ram_mb)
-                } else {
-                    format!("{} МБ · Запущено", app.ram_mb)
+            let status_line = match &app.install_state {
+                InstallState::NotInstalled => "Не установлено · Скачать".to_string(),
+                InstallState::Installing => "Скачивание и установка...".to_string(),
+                InstallState::Failed(_) => "Ошибка · Повторить".to_string(),
+                InstallState::Installed => {
+                    if app.running {
+                        if app.eco_diet {
+                            format!("{} МБ · Эконом-режим", app.ram_mb)
+                        } else {
+                            format!("{} МБ · Запущено", app.ram_mb)
+                        }
+                    } else {
+                        "Готово к запуску".to_string()
+                    }
                 }
-            } else {
-                "Готово к запуску".to_string()
             };
             texts.push(
                 TextItem::new(status_line, hb.x + 38.0, hb.y + 56.0, 13.0, [158, 178, 192, 230])
                     .bounds(hb.w - 52.0, 22.0),
             );
 
+            let footer_tag = match app.install_state {
+                InstallState::NotInstalled | InstallState::Failed(_) => {
+                    install_source_for(app.id).official_host.to_string()
+                }
+                InstallState::Installing => "Официальный пакет".to_string(),
+                InstallState::Installed => format!("Alt+{}", i + 1),
+            };
             texts.push(
                 TextItem::new(
-                    format!("Alt+{}", i + 1),
+                    footer_tag,
                     hb.x + 38.0,
                     hb.y + 88.0,
                     11.5,
                     [122, 218, 186, 190],
                 )
                 .mono()
-                .bounds(100.0, 18.0),
+                .bounds(hb.w - 52.0, 18.0),
             );
         }
 
@@ -534,18 +574,32 @@ impl CleanSpineShell {
             .bounds(room_w, 30.0),
         );
 
-        let app_meta = if active_app.running {
-            format!(
-                "Активно · {} МБ ОЗУ{}",
-                active_app.ram_mb,
-                if active_app.eco_diet {
-                    " · В фоновой экономии"
+        let src = install_source_for(active_app.id);
+        let app_meta = match &active_app.install_state {
+            InstallState::NotInstalled => format!(
+                "Не установлено на этом ПК · Официальный источник: {}",
+                src.official_host
+            ),
+            InstallState::Installing => format!(
+                "Скачиваем и устанавливаем {} с официального источника...",
+                active_app.title
+            ),
+            InstallState::Failed(err) => format!("Ошибка установки: {}", err),
+            InstallState::Installed => {
+                if active_app.running {
+                    format!(
+                        "Активно · {} МБ ОЗУ{}",
+                        active_app.ram_mb,
+                        if active_app.eco_diet {
+                            " · В фоновой экономии"
+                        } else {
+                            ""
+                        }
+                    )
                 } else {
-                    ""
+                    "Установлено — нажмите «Открыть» или двойной клик по карточке".to_string()
                 }
-            )
-        } else {
-            "Не запущено — нажмите «Открыть» или двойной клик по карточке".to_string()
+            }
         };
         texts.push(
             TextItem::new(app_meta, room_x, 248.0, 14.0, [130, 224, 194, 225])
@@ -554,29 +608,61 @@ impl CleanSpineShell {
 
         // Action Buttons Row
         let btn_y = 330.0;
-        let launch_hov = self.hovered == Some(SpineAction::LaunchApp(state.selected_app));
+        let (primary_action, primary_label, primary_w, primary_color) = match active_app.install_state {
+            InstallState::Installed => (
+                SpineAction::LaunchApp(state.selected_app),
+                "Открыть",
+                176.0,
+                accent,
+            ),
+            InstallState::NotInstalled => (
+                SpineAction::InstallApp(state.selected_app),
+                "Скачать и установить",
+                228.0,
+                [0.42, 0.78, 1.0, 1.0],
+            ),
+            InstallState::Installing => (
+                SpineAction::InstallApp(state.selected_app),
+                "Устанавливается...",
+                228.0,
+                [0.96, 0.76, 0.34, 1.0],
+            ),
+            InstallState::Failed(_) => (
+                SpineAction::InstallApp(state.selected_app),
+                "Повторить установку",
+                228.0,
+                [0.42, 0.78, 1.0, 1.0],
+            ),
+        };
+        let launch_hov = self.hovered == Some(primary_action);
         quads.push(QuadInstance::rounded_box(
-            [room_x, btn_y, 176.0, 50.0],
+            [room_x, btn_y, primary_w, 50.0],
             if launch_hov {
-                [accent[0], accent[1], accent[2], 0.96]
+                [primary_color[0], primary_color[1], primary_color[2], 0.96]
             } else {
-                [accent[0], accent[1], accent[2], 0.84]
+                [primary_color[0], primary_color[1], primary_color[2], 0.86]
             },
-            accent,
+            primary_color,
             13.0,
             1.0,
             if launch_hov { 12.0 } else { 0.0 },
         ));
+        let label_x = if primary_w > 200.0 {
+            room_x + 26.0
+        } else {
+            room_x + 48.0
+        };
         texts.push(
-            TextItem::new("Открыть", room_x + 48.0, btn_y + 15.0, 15.0, [12, 20, 22, 255])
+            TextItem::new(primary_label, label_x, btn_y + 15.0, 15.0, [12, 20, 22, 255])
                 .bold()
-                .bounds(110.0, 24.0),
+                .bounds(primary_w - 28.0, 24.0),
         );
 
+        let off = primary_w + 14.0;
         let secondary_buttons = [
-            (room_x + 190.0, 224.0, "Antigravity + Chrome", SpineAction::SplitAgyChrome),
-            (room_x + 428.0, 224.0, "Antigravity + Gemini", SpineAction::SplitAgyGemini),
-            (room_x + 666.0, 194.0, "Команды  Alt+Space", SpineAction::OpenPalette),
+            (room_x + off, 224.0, "Antigravity + Chrome", SpineAction::SplitAgyChrome),
+            (room_x + off + 238.0, 224.0, "Antigravity + Gemini", SpineAction::SplitAgyGemini),
+            (room_x + off + 476.0, 194.0, "Команды  Alt+Space", SpineAction::OpenPalette),
         ];
         for (bx, bw, label, act) in secondary_buttons {
             let hov = self.hovered == Some(act);
@@ -922,6 +1008,45 @@ mod tests {
                 .iter()
                 .any(|(_, a)| matches!(a, SpineAction::ExitToWindows | SpineAction::RebootPc)),
             "open palette must block background hitboxes"
+        );
+    }
+
+    #[test]
+    fn test_uninstalled_app_shows_download_button_and_fires_install_action() {
+        let vp = [1920.0_f32, 1080.0_f32];
+        let shell = CleanSpineShell::new();
+        let mut state = CleanOsState::initial(true);
+        state.selected_app = AppId::Happ;
+        state.apps[AppId::Happ.index()].install_state = InstallState::NotInstalled;
+
+        let boxes = shell.hitboxes(vp, &state);
+        assert!(
+            boxes
+                .iter()
+                .any(|(_, a)| *a == SpineAction::InstallApp(AppId::Happ)),
+            "missing app must expose InstallApp hitbox"
+        );
+        assert!(
+            !boxes
+                .iter()
+                .any(|(_, a)| *a == SpineAction::LaunchApp(AppId::Happ)),
+            "missing app must not expose LaunchApp hitbox"
+        );
+
+        let scene = shell.build_scene(vp, [960.0, 540.0], &state);
+        assert!(
+            scene
+                .texts
+                .iter()
+                .any(|t| t.text.contains("Скачать и установить")),
+            "missing app must render download CTA button"
+        );
+        assert!(
+            scene
+                .texts
+                .iter()
+                .any(|t| t.text.contains("Не установлено · Скачать")),
+            "missing app card in spine must invite downloading"
         );
     }
 }
