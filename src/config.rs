@@ -64,7 +64,7 @@ pub struct VibeConfig {
 impl VibeConfig {
     pub fn default_for_current_machine() -> Self {
         let user_profile = std::env::var("USERPROFILE")
-            .unwrap_or_else(|_| r"C:\Users\Patriot".to_string());
+            .unwrap_or_else(|_| r"C:\Users\Public".to_string());
         let local_app_data = std::env::var("LOCALAPPDATA")
             .unwrap_or_else(|_| format!(r"{}\AppData\Local", user_profile));
 
@@ -135,7 +135,7 @@ impl VibeConfig {
 
     pub fn restore_state_path() -> PathBuf {
         let local_app_data = std::env::var("LOCALAPPDATA")
-            .unwrap_or_else(|_| r"C:\Users\Patriot\AppData\Local".to_string());
+            .unwrap_or_else(|_| r"C:\Users\Public\AppData\Local".to_string());
         PathBuf::from(format!(r"{}\VibeOS\restore_state.json", local_app_data))
     }
 

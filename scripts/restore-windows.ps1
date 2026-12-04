@@ -7,7 +7,7 @@ Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlo
 
 $statePaths = @(
     "$env:LOCALAPPDATA\VibeOS\restore_state.json",
-    "C:\Users\Patriot\VibeOS\restore_state.json"
+    "$env:USERPROFILE\VibeOS\restore_state.json"
 )
 
 $servicesToStart = @("WSearch", "SysMain", "Spooler", "Themes", "TabletInputService")

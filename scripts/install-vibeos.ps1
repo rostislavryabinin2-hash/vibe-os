@@ -1,20 +1,15 @@
-﻿# Installs VibeOS binaries into C:\Users\Patriot\VibeOS\bin and creates clean Desktop shortcuts.
+﻿# Installs VibeOS binaries into %USERPROFILE%\VibeOS\bin and creates clean Desktop shortcuts.
 $ErrorActionPreference = "Stop"
 
-$repo = "C:\Users\Patriot\.gemini\antigravity\scratch\vibe-os"
-$installDir = "C:\Users\Patriot\VibeOS\bin"
+$repo = Split-Path -Parent $PSScriptRoot
+$baseDir = Join-Path $env:USERPROFILE "VibeOS"
+$installDir = Join-Path $baseDir "bin"
 $desktop = [Environment]::GetFolderPath('Desktop')
 
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 Copy-Item -Force "$repo\target\release\vibe-os.exe" "$installDir\vibe-os.exe"
 Copy-Item -Force "$repo\target\release\vibe-watchdog.exe" "$installDir\vibe-watchdog.exe"
-Copy-Item -Force "$repo\scripts\restore-windows.ps1" "C:\Users\Patriot\VibeOS\restore-windows.ps1"
-
-# Remove temporary preview exe from Desktop if present
-$oldDemo = Join-Path $desktop "VibeOS-Demo.exe"
-if (Test-Path $oldDemo) {
-    Remove-Item -Force $oldDemo -ErrorAction SilentlyContinue
-}
+Copy-Item -Force "$repo\scripts\restore-windows.ps1" "$baseDir\restore-windows.ps1"
 
 $wsh = New-Object -ComObject WScript.Shell
 
@@ -22,15 +17,15 @@ $wsh = New-Object -ComObject WScript.Shell
 $scMain = $wsh.CreateShortcut((Join-Path $desktop "VibeOS.lnk"))
 $scMain.TargetPath = "$installDir\vibe-os.exe"
 $scMain.WorkingDirectory = $installDir
-$scMain.Description = "VibeOS — чистая вайбкодинг-ОС на Rust (диск V: 50 ГБ, оптимизация Windows)"
+$scMain.Description = "VibeOS — minimal Rust vibecoding OS shell (50 GB V:\ disk, Windows optimizer)"
 $scMain.Save()
 
 # Safe preview shortcut (no Explorer shutdown, no UAC)
-$scSafe = $wsh.CreateShortcut((Join-Path $desktop "VibeOS (Безопасный режим).lnk"))
+$scSafe = $wsh.CreateShortcut((Join-Path $desktop "VibeOS (Safe Mode).lnk"))
 $scSafe.TargetPath = "$installDir\vibe-os.exe"
 $scSafe.Arguments = "--safe"
 $scSafe.WorkingDirectory = $installDir
-$scSafe.Description = "VibeOS без отключения explorer.exe"
+$scSafe.Description = "VibeOS without stopping explorer.exe"
 $scSafe.Save()
 
 Write-Host "Installed to $installDir and created Desktop shortcuts." -ForegroundColor Green

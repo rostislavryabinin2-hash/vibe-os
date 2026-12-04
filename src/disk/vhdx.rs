@@ -322,12 +322,12 @@ mod tests {
 
     #[test]
     fn test_diskpart_script_uses_expandable_50gb_and_never_formats_on_attach() {
-        let p = Path::new(r"C:\Users\Patriot\VibeOS\vibe-disk.vhdx");
+        let p = Path::new(r"C:\Users\User\VibeOS\vibe-disk.vhdx");
 
         let create_script =
             build_diskpart_script(p, &plan_vhdx_actions(DiskState::Missing, 'V', 50));
         assert!(create_script.contains(
-            "create vdisk file=\"C:\\Users\\Patriot\\VibeOS\\vibe-disk.vhdx\" maximum=51200 type=expandable"
+            "create vdisk file=\"C:\\Users\\User\\VibeOS\\vibe-disk.vhdx\" maximum=51200 type=expandable"
         ));
         assert!(create_script.contains("attach vdisk"));
         assert!(create_script.contains("format fs=ntfs label=\"VibeOS\" quick"));
@@ -336,7 +336,7 @@ mod tests {
         let attach_script =
             build_diskpart_script(p, &plan_vhdx_actions(DiskState::Detached, 'V', 50));
         assert!(attach_script
-            .contains("select vdisk file=\"C:\\Users\\Patriot\\VibeOS\\vibe-disk.vhdx\""));
+            .contains("select vdisk file=\"C:\\Users\\User\\VibeOS\\vibe-disk.vhdx\""));
         assert!(attach_script.contains("attach vdisk"));
         assert!(!attach_script.contains("format "));
     }
