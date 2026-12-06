@@ -15,8 +15,8 @@ use vibe_os::sys::installer::{
     variants_for_slot,
 };
 use vibe_os::sys::optimizer::{
-    acquire_single_instance_mutex, enter_vibe_mode, is_elevated, mark_clean_exit,
-    restore_windows_from_state, spawn_watchdog, trim_single_process,
+    acquire_single_instance_mutex, enforce_windows_shell_hidden, enter_vibe_mode, is_elevated,
+    mark_clean_exit, restore_windows_from_state, spawn_watchdog, trim_single_process,
 };
 use vibe_os::sys::ram_diet::{RamDietTracker, apply_diet_actions};
 use vibe_os::sys::telemetry::{
@@ -32,12 +32,13 @@ use vibe_os::ui::spine::{
     CleanOsState, CleanSpineShell, SettingsTab, SpineAction, SurfaceStyle, THEME_PRESETS, UiLang,
 };
 use vibe_os::wm::tiling::{LayoutPreset, Rect, apply_layout, launch_app};
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_SHOWNORMAL,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    GetSystemMetrics, HWND_BOTTOM, HWND_TOP, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetWindowPos, SystemParametersInfoW,
 };
 use windows::core::{PCWSTR, w};
 use winit::application::ApplicationHandler;
@@ -45,6 +46,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Fullscreen, Window, WindowId};
 
 /// Prevents concurrent restore races between hook EmergencyExit and main event loop exit.
@@ -156,6 +158,7 @@ struct VibeOsApp {
     started_at: Instant,
     last_frame: Instant,
     last_fs_scan: Instant,
+    exit_confirm_until: Option<Instant>,
     shell_visible: bool,
 }
 
@@ -211,6 +214,7 @@ impl VibeOsApp {
             started_at: Instant::now(),
             last_frame: Instant::now(),
             last_fs_scan: Instant::now(),
+            exit_confirm_until: None,
             shell_visible: true,
         };
         app.sync_telemetry_slots();
@@ -399,8 +403,32 @@ impl VibeOsApp {
             .ok();
     }
 
+    fn window_hwnd(&self) -> Option<HWND> {
+        let r = self.renderer.as_ref()?;
+        let Ok(handle) = r.window().window_handle() else {
+            return None;
+        };
+        match handle.as_raw() {
+            RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+            _ => None,
+        }
+    }
+
     fn show_shell_front(&mut self) {
         self.shell_visible = true;
+        if let Some(hwnd) = self.window_hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE,
+                );
+            }
+        }
         if let Some(r) = &self.renderer {
             let win = r.window();
             win.set_minimized(false);
@@ -413,14 +441,24 @@ impl VibeOsApp {
 
     fn send_shell_behind(&mut self) {
         self.shell_visible = false;
-        if let Some(r) = &self.renderer {
-            // When explorer.exe is stopped (live_mode), minimizing creates a legacy floating
-            // mini-titlebar at bottom-left of screen; hiding the shell window is completely clean.
-            if self.live_mode {
-                r.window().set_visible(false);
-            } else {
-                r.window().set_minimized(true);
+        if self.live_mode {
+            // Keep VibeOS alive as the permanent OLED desktop layer underneath all apps
+            // so closing/floating any app NEVER reveals an empty black Windows void!
+            if let Some(hwnd) = self.window_hwnd() {
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(HWND_BOTTOM),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
             }
+        } else if let Some(r) = &self.renderer {
+            r.window().set_minimized(true);
         }
     }
 
@@ -754,12 +792,38 @@ impl VibeOsApp {
                 }
             }
             SpineAction::ExitToWindows => {
-                self.restore_and_exit(event_loop);
+                if self.live_mode {
+                    if self.exit_confirm_until.is_some_and(|t| Instant::now() < t) {
+                        self.restore_and_exit(event_loop);
+                    } else {
+                        self.exit_confirm_until = Some(Instant::now() + Duration::from_secs(4));
+                        self.state.exit_confirm = true;
+                        self.state.notice = Some(if self.state.ui_lang.is_en() {
+                            "Click \"Confirm?\" again within 4s to return to Windows (or press Ctrl+Alt+Shift+Backspace)"
+                                .into()
+                        } else {
+                            "Нажми «Точно выйти?» ещё раз в течение 4с для возврата в Windows (или Ctrl+Alt+Shift+Backspace)"
+                                .into()
+                        });
+                        self.dirty = true;
+                    }
+                } else {
+                    self.restore_and_exit(event_loop);
+                }
             }
         }
     }
 
     fn apply_telemetry(&mut self, snap: SystemSnapshot, allow_periodic_fs_scan: bool) {
+        if self.state.exit_confirm
+            && self
+                .exit_confirm_until
+                .is_none_or(|t| Instant::now() >= t)
+        {
+            self.state.exit_confirm = false;
+            self.exit_confirm_until = None;
+            self.dirty = true;
+        }
         self.state.cpu_pct = snap.cpu_pct;
         self.state.total_ram_mb = snap.total_ram_mb;
         self.state.windows_bg_ram_mb = snap.windows_bg_ram_mb;
@@ -944,7 +1008,24 @@ impl ApplicationHandler<UserEvent> for VibeOsApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => self.restore_and_exit(event_loop),
+            WindowEvent::CloseRequested => {
+                if self.live_mode {
+                    // Never allow accidental Alt+F4 to kill the Live Mode OS shell
+                    self.state.notice = Some(if self.state.ui_lang.is_en() {
+                        "Live Mode active — use \"Exit to Win\" button or Ctrl+Alt+Shift+Backspace to return to Windows"
+                            .into()
+                    } else {
+                        "Боевой режим активен — для выхода в Windows нажми «В Windows» или Ctrl+Alt+Shift+Backspace"
+                            .into()
+                    });
+                    self.dirty = true;
+                    if let Some(r) = &self.renderer {
+                        r.window().request_redraw();
+                    }
+                } else {
+                    self.restore_and_exit(event_loop);
+                }
+            }
             WindowEvent::Focused(focused) => {
                 self.shell_visible = focused;
                 if focused {
@@ -1210,6 +1291,7 @@ impl ApplicationHandler<UserEvent> for VibeOsApp {
 }
 
 fn spawn_telemetry_thread(
+    live_mode: bool,
     proxy: EventLoopProxy<UserEvent>,
     slot_exes: Arc<Mutex<[String; AppId::COUNT]>>,
 ) {
@@ -1219,6 +1301,9 @@ fn spawn_telemetry_thread(
             let mut sampler = TelemetrySampler::new_with_slots(slot_exes);
             loop {
                 std::thread::sleep(Duration::from_millis(1500));
+                if live_mode && !RESTORE_STARTED.load(Ordering::SeqCst) {
+                    enforce_windows_shell_hidden();
+                }
                 let snap = sampler.sample();
                 if proxy.send_event(UserEvent::Telemetry(snap)).is_err() {
                     break;
@@ -1309,7 +1394,7 @@ fn main() {
 
     let hook_proxy = event_loop.create_proxy();
     let emergency_state_path = state_path.clone();
-    spawn_global_hooks(move |ev| {
+    spawn_global_hooks(live_mode, move |ev| {
         if ev == HotkeyEvent::EmergencyExit && live_mode {
             let p = emergency_state_path.clone();
             std::thread::spawn(move || {
@@ -1329,7 +1414,7 @@ fn main() {
     };
 
     let main_proxy = event_loop.create_proxy();
-    spawn_telemetry_thread(main_proxy.clone(), slot_exes.clone());
+    spawn_telemetry_thread(live_mode, main_proxy.clone(), slot_exes.clone());
 
     let mut app = VibeOsApp::new(
         cfg,

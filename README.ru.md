@@ -25,7 +25,7 @@
 
 ## Быстрый старт за 10 секунд (без риска для Windows)
 
-1. Скачай архив **`VibeOS-v0.5.2-win64.zip`** (и при желании `SHA256SUMS.txt`) из [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) и распакуй в любую папку.
+1. Скачай архив **`VibeOS-v0.5.3-win64.zip`** (и при желании `SHA256SUMS.txt`) из [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) и распакуй в любую папку.
 2. Запусти **`Start-SafeMode.bat`** — полная проверка интерфейса, 6 тем, палитры команд и 1-клик установщика **без прав админа и без отключения `explorer.exe`**.
 3. Для максимальной экономии ОЗУ запусти **`Start-VibeOS.bat`** — смонтирует отдельный **50 ГБ диск `V:` (VHDX)**, поднимет сторожевой процесс `vibe-watchdog.exe`, поставит на паузу 6 лишних фоновых служб Windows и включит **EcoQoS RAM-диетчик**.
 4. Кнопка **«В Windows»** или хоткей **`Ctrl+Alt+Shift+Backspace`** в любой момент вернут обычный рабочий стол. На крайний случай в архиве лежит **`Restore-Windows.bat`**.

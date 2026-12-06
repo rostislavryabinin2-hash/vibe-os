@@ -35,7 +35,7 @@ Designed for developers on **8 GB RAM** laptops who want a zero-distraction AI c
 
 ## Try It in 10 Seconds (Zero Risk)
 
-1. Download **`VibeOS-v0.5.2-win64.zip`** (and optionally `SHA256SUMS.txt`) from [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) and extract it anywhere.
+1. Download **`VibeOS-v0.5.3-win64.zip`** (and optionally `SHA256SUMS.txt`) from [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) and extract it anywhere.
 2. Double-click **`Start-SafeMode.bat`** to explore the full UI, 6 palettes, command palette, and 1-click installer **without Admin rights and without touching Windows**.
 3. Ready for maximum RAM savings? Run **`Start-VibeOS.bat`** — mounts a dedicated **50 GB `V:\` disk (VHDX)**, starts `vibe-watchdog.exe`, pauses 6 non-essential Windows background services, and keeps idle Browser/AI tabs in **EcoQoS**.
 4. Click **Exit to Win** (or press **`Ctrl+Alt+Shift+Backspace`** anytime) to cleanly restore `explorer.exe` and all services.

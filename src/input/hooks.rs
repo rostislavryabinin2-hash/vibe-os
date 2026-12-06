@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE,
+    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
@@ -106,7 +107,33 @@ pub fn is_top_left_hot_corner(x: i32, y: i32) -> bool {
     x >= 0 && y >= 0 && x <= 4 && y <= 4
 }
 
+/// Returns `true` when Live Mode should swallow a Windows shell escape shortcut
+/// (Win key / Start menu, Win+D/E/R/Tab/X/S/I, Ctrl+Esc, Alt+Esc) so the user stays
+/// inside VibeOS without accidentally surfacing Windows UI.
+/// Never blocks `Ctrl+Alt+Shift+Backspace` (emergency exit) or Safe Mode keys.
+pub fn should_swallow_windows_shell_key(
+    vk: u32,
+    win_held: bool,
+    mods: ModifierSnapshot,
+    live_mode: bool,
+) -> bool {
+    if !live_mode {
+        return false;
+    }
+    if is_win_vk(vk) {
+        return true;
+    }
+    if win_held {
+        return true;
+    }
+    if vk == VK_ESCAPE.0 as u32 && (mods.ctrl || mods.alt) {
+        return true;
+    }
+    false
+}
+
 struct HookRuntime {
+    live_mode: bool,
     callback: Box<dyn Fn(HotkeyEvent) + Send + 'static>,
     win_tap: WinTapDetector,
     win_pressed_at: Option<Instant>,
@@ -157,9 +184,10 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
                 rt.win_pressed_at = None;
             }
 
-            if let Some(ev) = rt.win_tap.on_key(kb.vkCode, is_down) {
-                (rt.callback)(ev);
-            } else if let Some(ev) = match_hotkey(kb.vkCode, is_down, current_modifiers()) {
+            let mods = current_modifiers();
+            let win_held_before = rt.win_tap.win_down;
+
+            if let Some(ev) = match_hotkey(kb.vkCode, is_down, mods) {
                 if ev == HotkeyEvent::OpenPalette {
                     if rt.palette_key_held {
                         return LRESULT(1);
@@ -173,6 +201,18 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
                 if matches!(ev, HotkeyEvent::FocusApp(_)) {
                     return LRESULT(1);
                 }
+            } else if let Some(ev) = rt.win_tap.on_key(kb.vkCode, is_down) {
+                (rt.callback)(ev);
+                if rt.live_mode {
+                    return LRESULT(1);
+                }
+            } else if should_swallow_windows_shell_key(
+                kb.vkCode,
+                win_held_before || rt.win_tap.win_down,
+                mods,
+                rt.live_mode,
+            ) {
+                return LRESULT(1);
             }
         }
     }
@@ -201,9 +241,11 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
 }
 
 /// Spawns a dedicated low-CPU Win32 hook thread listening for Win-tap, Alt+Space,
-/// Alt+1..4, top-left hot corner, and Ctrl+Alt+Shift+Backspace emergency exit.
-pub fn spawn_global_hooks(callback: impl Fn(HotkeyEvent) + Send + 'static) {
+/// Alt+1..5, top-left hot corner, and Ctrl+Alt+Shift+Backspace emergency exit.
+/// In `live_mode`, also swallows Windows Start/shell escape keys so Windows stays hidden.
+pub fn spawn_global_hooks(live_mode: bool, callback: impl Fn(HotkeyEvent) + Send + 'static) {
     let _ = HOOK_STATE.set(Mutex::new(HookRuntime {
+        live_mode,
         callback: Box::new(callback),
         win_tap: WinTapDetector::default(),
         win_pressed_at: None,
@@ -308,5 +350,27 @@ mod tests {
         assert!(is_top_left_hot_corner(0, 0));
         assert!(is_top_left_hot_corner(4, 3));
         assert!(!is_top_left_hot_corner(20, 2));
+    }
+
+    #[test]
+    fn test_live_mode_swallows_windows_escape_keys_but_safe_mode_does_not() {
+        let none = ModifierSnapshot::default();
+        let ctrl = ModifierSnapshot { ctrl: true, alt: false, shift: false };
+        let alt = ModifierSnapshot { ctrl: false, alt: true, shift: false };
+        let vk_esc = VK_ESCAPE.0 as u32;
+
+        // Live Mode blocks Win key, Win+E/D/Tab combos, Ctrl+Esc, Alt+Esc
+        assert!(should_swallow_windows_shell_key(VK_LWIN_U32, false, none, true));
+        assert!(should_swallow_windows_shell_key(VK_E_U32, true, none, true));
+        assert!(should_swallow_windows_shell_key(vk_esc, false, ctrl, true));
+        assert!(should_swallow_windows_shell_key(vk_esc, false, alt, true));
+        // Normal typing keys are NOT swallowed in Live Mode
+        assert!(!should_swallow_windows_shell_key(VK_E_U32, false, none, true));
+        assert!(!should_swallow_windows_shell_key(vk_esc, false, none, true));
+
+        // Safe Mode never blocks Windows system keys
+        assert!(!should_swallow_windows_shell_key(VK_LWIN_U32, false, none, false));
+        assert!(!should_swallow_windows_shell_key(VK_E_U32, true, none, false));
+        assert!(!should_swallow_windows_shell_key(vk_esc, false, ctrl, false));
     }
 }

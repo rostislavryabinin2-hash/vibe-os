@@ -315,6 +315,7 @@ pub struct CleanOsState {
     pub projects: Vec<String>,
     pub project_scroll_row: usize,
     pub notice: Option<String>,
+    pub exit_confirm: bool,
     pub palette_open: bool,
     pub palette_query: String,
     pub palette_lines: Vec<String>,
@@ -370,6 +371,7 @@ impl CleanOsState {
             projects: Vec::new(),
             project_scroll_row: 0,
             notice: None,
+            exit_confirm: false,
             palette_open: false,
             palette_query: String::new(),
             palette_lines: vec!["Поиск на V: или команды (git, cargo, npm)".into()],
@@ -1077,8 +1079,12 @@ impl CleanSpineShell {
         self.draw_top_pill(
             vp[0] - 140.0,
             112.0,
-            tr(l, "В Windows", "Exit to Win"),
-            self.hovered == Some(SpineAction::ExitToWindows),
+            if state.exit_confirm {
+                tr(l, "Точно выйти?", "Confirm?")
+            } else {
+                tr(l, "В Windows", "Exit to Win")
+            },
+            self.hovered == Some(SpineAction::ExitToWindows) || state.exit_confirm,
             true,
             false,
             accent,
@@ -1557,13 +1563,42 @@ impl CleanSpineShell {
             self.draw_system_rail(vp, state, theme, style, accent, accent_u8, &mut quads, &mut texts);
         }
 
-        // Single concise notice line at bottom (only if a notice exists)
+        // Full-width bottom status bar for notices (never clipped on 1280x720..4K)
         if let Some(msg) = &state.notice {
-            texts.push(
-                TextItem::new(msg.clone(), room_x, vp[1] - 32.0, 12.0, [140, 154, 170, 220])
-                    .mono()
-                    .bounds(room_w, 20.0),
-            );
+            let clean_msg: String = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !clean_msg.is_empty() {
+                let nx = 24.0_f32;
+                let nw = (vp[0] - 48.0).max(320.0);
+                let nh = 34.0_f32;
+                let ny = (vp[1] - nh - 10.0).max(0.0);
+                quads.push(QuadInstance::rounded_box(
+                    [nx, ny, nw, nh],
+                    [
+                        theme.base_rgb[0] + 0.028,
+                        theme.base_rgb[1] + 0.032,
+                        theme.base_rgb[2] + 0.038,
+                        0.88,
+                    ],
+                    [1.0, 1.0, 1.0, 0.10],
+                    9.0,
+                    1.0,
+                    0.0,
+                ));
+                quads.push(QuadInstance::rounded_box(
+                    [nx + 12.0, ny + (nh - 6.0) * 0.5, 6.0, 6.0],
+                    accent,
+                    [0.0; 4],
+                    3.0,
+                    0.0,
+                    0.0,
+                ));
+                texts.push(
+                    TextItem::new(clean_msg, nx + 26.0, ny + 2.0, 12.0, [196, 208, 222, 240])
+                        .mono()
+                        .v_center()
+                        .bounds((nw - 38.0).max(200.0), nh - 4.0),
+                );
+            }
         }
 
         // 4. OVERLAY LAYER (drawn strictly ABOVE all base quads & texts!)
@@ -3163,5 +3198,23 @@ mod tests {
                 "missing English settings label: {label}"
             );
         }
+    }
+
+    #[test]
+    fn test_bottom_notice_never_clips_and_flattens_newlines() {
+        let vp = [1280.0_f32, 720.0_f32];
+        let shell = CleanSpineShell::new();
+        let mut state = CleanOsState::initial(true);
+        state.notice = Some("Диск V: не смонтирован:\r\nошибка diskpart (код 1)".into());
+        let frame = shell.build_scene(vp, [-1000.0, -1000.0], &state);
+        let item = frame
+            .texts
+            .iter()
+            .find(|t| t.text.contains("Диск V:"))
+            .expect("notice item must be rendered");
+        assert!(!item.text.contains('\n') && !item.text.contains('\r'));
+        assert!(item.max_width >= 1000.0, "notice width too narrow: {}", item.max_width);
+        assert!(item.max_height >= 28.0, "notice height too small: {}", item.max_height);
+        assert!(item.y + item.max_height <= vp[1]);
     }
 }

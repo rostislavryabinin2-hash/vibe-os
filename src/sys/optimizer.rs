@@ -7,8 +7,13 @@ use std::mem::size_of;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, FindWindowW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_MINIMIZE,
+    SW_SHOW, ShowWindow,
+};
+use windows::core::BOOL;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -86,6 +91,9 @@ const KNOWN_BLOAT_IMAGES: &[&str] = &[
     "widgetservice.exe",
     "searchhost.exe",
     "searchapp.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "shellhost.exe",
     "gamebar.exe",
     "gamebarftserver.exe",
     "phoneexperiencehost.exe",
@@ -503,6 +511,66 @@ fn spawn_explorer_non_elevated() {
     }
 }
 
+/// Shows or hides core Windows shell windows (`Shell_TrayWnd`, secondary taskbar, `Progman`).
+pub fn set_windows_shell_visibility(visible: bool) {
+    let cmd = if visible { SW_SHOW } else { SW_HIDE };
+    unsafe {
+        for cls in [
+            w!("Shell_TrayWnd"),
+            w!("Shell_SecondaryTrayWnd"),
+            w!("Progman"),
+        ] {
+            if let Ok(hwnd) = FindWindowW(cls, PCWSTR::null())
+                && !hwnd.is_invalid()
+            {
+                let _ = ShowWindow(hwnd, cmd);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn minimize_other_window_proc(hwnd: HWND, self_pid_param: LPARAM) -> BOOL {
+    unsafe {
+        if IsWindowVisible(hwnd).as_bool() {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let self_pid = self_pid_param.0 as u32;
+            if pid != 0 && pid != self_pid {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            }
+        }
+        BOOL(1)
+    }
+}
+
+/// Minimizes any pre-existing Windows app windows when entering Live Mode so the
+/// VibeOS OLED desktop takes over cleanly with zero lingering Windows clutter.
+pub fn minimize_preexisting_windows() {
+    let self_pid = std::process::id();
+    unsafe {
+        let _ = EnumWindows(Some(minimize_other_window_proc), LPARAM(self_pid as isize));
+    }
+}
+
+/// Periodic Live Mode guard: if Windows restarts `explorer.exe` or resurfaces the taskbar
+/// mid-session, suppress it again immediately until the user explicitly exits VibeOS.
+pub fn enforce_windows_shell_hidden() {
+    let taskbar_visible = unsafe {
+        let primary = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
+            .ok()
+            .is_some_and(|h| !h.is_invalid() && IsWindowVisible(h).as_bool());
+        let secondary = FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null())
+            .ok()
+            .is_some_and(|h| !h.is_invalid() && IsWindowVisible(h).as_bool());
+        primary || secondary
+    };
+    if taskbar_visible {
+        write_auto_restart_shell(0);
+        set_windows_shell_visibility(false);
+        let _ = terminate_by_name("explorer.exe");
+    }
+}
+
 pub fn enter_vibe_mode(cfg: &VibeConfig, state_path: &Path) -> io::Result<RestoreState> {
     let prev_auto = read_auto_restart_shell();
     let procs = enumerate_processes();
@@ -516,11 +584,23 @@ pub fn enter_vibe_mode(cfg: &VibeConfig, state_path: &Path) -> io::Result<Restor
     // Persist state atomically BEFORE modifying Windows
     save_restore_state(state_path, &state)?;
 
-    // 1. Disable Explorer auto-restart and terminate explorer.exe
+    // 1. Disable Explorer auto-restart, hide Windows shell surfaces, and terminate explorer.exe
     write_auto_restart_shell(0);
+    set_windows_shell_visibility(false);
     if explorer_running {
         let _ = terminate_by_name("explorer.exe");
+        // Short double-check in case Winlogon raced before reading AutoRestartShell = 0
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if enumerate_processes()
+            .iter()
+            .any(|(_, n)| n.eq_ignore_ascii_case("explorer.exe"))
+        {
+            write_auto_restart_shell(0);
+            let _ = terminate_by_name("explorer.exe");
+        }
     }
+    set_windows_shell_visibility(false);
+    minimize_preexisting_windows();
 
     // 2. Stop non-critical background services and persist after each stop
     for svc in &cfg.stop_services {
@@ -608,6 +688,7 @@ pub fn restore_windows_from_state(state_path: &Path) -> io::Result<()> {
     if state.explorer_was_running && !explorer_running {
         spawn_explorer_non_elevated();
     }
+    set_windows_shell_visibility(true);
 
     let mut clean = state;
     clean.clean_exit = true;

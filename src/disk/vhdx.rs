@@ -4,7 +4,8 @@ use std::io;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar, WideCharToMultiByte};
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetShortPathNameW};
 use windows::core::PCWSTR;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -183,18 +184,113 @@ pub fn detect_disk_state(vhdx_path: &Path, target_letter: char) -> DiskState {
     DiskState::Detached
 }
 
+/// Resolves an ASCII-safe 8.3 short path for an existing parent directory when the
+/// VHDX path contains non-ASCII characters (e.g. Cyrillic usernames), so `diskpart /s`
+/// never trips over codepage mismatches.
+fn diskpart_safe_path(vhdx_path: &Path) -> PathBuf {
+    let raw = vhdx_path.to_string_lossy();
+    if raw.is_ascii() {
+        return vhdx_path.to_path_buf();
+    }
+    let Some(parent) = vhdx_path.parent() else {
+        return vhdx_path.to_path_buf();
+    };
+    let Some(file_name) = vhdx_path.file_name() else {
+        return vhdx_path.to_path_buf();
+    };
+    let wide: Vec<u16> = parent
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let mut buf = vec![0u16; 1024];
+    let len = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) } as usize;
+    if len > 0 && len < buf.len() {
+        let short_parent = String::from_utf16_lossy(&buf[..len]);
+        return PathBuf::from(short_parent).join(file_name);
+    }
+    vhdx_path.to_path_buf()
+}
+
+/// Encodes a `diskpart /s` script into Windows OEM codepage bytes WITHOUT any UTF-16 BOM
+/// (`diskpart /s` rejects UTF-16LE BOM `FF FE` as a syntax error).
+pub fn encode_diskpart_script_bytes(script: &str) -> Vec<u8> {
+    if script.is_ascii() {
+        return script.as_bytes().to_vec();
+    }
+    let wide: Vec<u16> = script.encode_utf16().collect();
+    unsafe {
+        let needed = WideCharToMultiByte(CP_OEMCP, 0, &wide, None, None, None);
+        if needed > 0 {
+            let mut out = vec![0u8; needed as usize];
+            let written = WideCharToMultiByte(CP_OEMCP, 0, &wide, Some(&mut out), None, None);
+            if written > 0 {
+                out.truncate(written as usize);
+                return out;
+            }
+        }
+    }
+    script.as_bytes().to_vec()
+}
+
+fn decode_oem_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    unsafe {
+        let needed = MultiByteToWideChar(CP_OEMCP, Default::default(), bytes, None);
+        if needed > 0 {
+            let mut wide = vec![0u16; needed as usize];
+            let written =
+                MultiByteToWideChar(CP_OEMCP, Default::default(), bytes, Some(&mut wide));
+            if written > 0 {
+                wide.truncate(written as usize);
+                return String::from_utf16_lossy(&wide);
+            }
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Strips the verbose `Microsoft DiskPart` banner and collapses newlines into a single
+/// concise, user-readable error line.
+pub fn summarize_diskpart_error(exit_code: Option<i32>, stdout: &str, stderr: &str) -> String {
+    let combined = format!("{}\n{}", stderr, stdout);
+    let meaningful: Vec<&str> = combined
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            !l.is_empty()
+                && !l.starts_with("Microsoft DiskPart")
+                && !l.starts_with("Copyright ")
+                && !l.starts_with("On computer:")
+                && !l.starts_with("На компьютере:")
+                && !l.starts_with("DISKPART>")
+                && !l.starts_with("Корпорация Майкрософт")
+                && !l.starts_with("(C)")
+        })
+        .collect();
+    let msg = if meaningful.is_empty() {
+        format!("exit code {:?}", exit_code)
+    } else {
+        meaningful.join(" · ")
+    };
+    let clipped: String = msg.chars().take(140).collect();
+    if msg.chars().count() > 140 {
+        format!("{}...", clipped.trim_end())
+    } else {
+        clipped
+    }
+}
+
 fn run_diskpart(script: &str) -> io::Result<()> {
     if script.trim().is_empty() {
         return Ok(());
     }
     let tmp_script = std::env::temp_dir().join(format!("vibe_diskpart_{}.txt", std::process::id()));
-    // Write UTF-16LE with BOM so diskpart /s handles Cyrillic/Unicode paths in %USERPROFILE% reliably
-    let mut utf16_bytes = Vec::with_capacity(2 + script.len() * 2);
-    utf16_bytes.extend_from_slice(&[0xFF, 0xFE]);
-    for unit in script.encode_utf16() {
-        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    fs::write(&tmp_script, &utf16_bytes)?;
+    let encoded = encode_diskpart_script_bytes(script);
+    fs::write(&tmp_script, &encoded)?;
 
     let output = Command::new("diskpart")
         .arg("/s")
@@ -206,12 +302,10 @@ fn run_diskpart(script: &str) -> io::Result<()> {
 
     let output = output?;
     if !output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(io::Error::other(format!(
-            "diskpart failed ({}): {} {}",
-            output.status, stdout, stderr
-        )));
+        let stdout = decode_oem_output(&output.stdout);
+        let stderr = decode_oem_output(&output.stderr);
+        let summary = summarize_diskpart_error(output.status.code(), &stdout, &stderr);
+        return Err(io::Error::other(format!("diskpart: {}", summary)));
     }
     Ok(())
 }
@@ -258,11 +352,12 @@ pub fn ensure_vibe_disk_mounted(cfg: &VibeConfig) -> io::Result<DiskStats> {
         fs::create_dir_all(parent)?;
     }
 
+    let safe_vhdx = diskpart_safe_path(&cfg.vhdx_path);
     let state = detect_disk_state(&cfg.vhdx_path, cfg.drive_letter);
     match state {
         DiskState::Missing => {
             let actions = plan_vhdx_actions(DiskState::Missing, cfg.drive_letter, cfg.size_gb);
-            let script = build_diskpart_script(&cfg.vhdx_path, &actions);
+            let script = build_diskpart_script(&safe_vhdx, &actions);
             run_diskpart(&script)?;
         }
         DiskState::Detached | DiskState::MountedAt(_) => {
@@ -271,7 +366,7 @@ pub fn ensure_vibe_disk_mounted(cfg: &VibeConfig) -> io::Result<DiskStats> {
                 // fall back to diskpart if unavailable.
                 if attach_and_ensure_letter_ps(&cfg.vhdx_path, cfg.drive_letter).is_err() {
                     let actions = plan_vhdx_actions(state, cfg.drive_letter, cfg.size_gb);
-                    let script = build_diskpart_script(&cfg.vhdx_path, &actions);
+                    let script = build_diskpart_script(&safe_vhdx, &actions);
                     run_diskpart(&script)?;
                 }
             }
@@ -356,5 +451,26 @@ mod tests {
         let stats = query_disk_stats('C').expect("C: drive stats must be readable");
         assert!(stats.total_bytes > 0);
         assert!(stats.used_bytes <= stats.total_bytes);
+    }
+
+    #[test]
+    fn test_encode_diskpart_script_has_no_utf16_bom_and_preserves_ascii() {
+        let script = "create vdisk file=\"C:\\Users\\User\\VibeOS\\vibe-disk.vhdx\" maximum=51200 type=expandable\r\nattach vdisk";
+        let bytes = encode_diskpart_script_bytes(script);
+        assert!(
+            !(bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE),
+            "diskpart /s rejects UTF-16LE BOM!"
+        );
+        assert_eq!(bytes, script.as_bytes());
+    }
+
+    #[test]
+    fn test_summarize_diskpart_error_strips_banner_and_newlines() {
+        let raw = "\r\nMicrosoft DiskPart version 10.0.22621.1\r\n\r\nCopyright (C) Microsoft Corporation.\r\nOn computer: LAPTOP\r\n\r\nVirtual Disk Service error:\r\nThe file already exists.\r\n";
+        let summary = summarize_diskpart_error(Some(1), raw, "");
+        assert!(!summary.contains('\n'));
+        assert!(!summary.contains("Microsoft DiskPart"));
+        assert!(summary.contains("Virtual Disk Service error:"));
+        assert!(summary.contains("The file already exists."));
     }
 }
