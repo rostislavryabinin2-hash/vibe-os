@@ -260,7 +260,14 @@ impl VibeRenderer {
         let mut desc = InstanceDescriptor::new_with_display_handle(Box::new(
             event_loop.owned_display_handle(),
         ));
-        desc.backends = wgpu::Backends::DX12;
+        #[cfg(windows)]
+        {
+            desc.backends = wgpu::Backends::DX12;
+        }
+        #[cfg(not(windows))]
+        {
+            desc.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        }
         let instance = Instance::new(desc);
 
         let surface = instance
@@ -314,13 +321,21 @@ impl VibeRenderer {
                 .copied()
                 .unwrap_or(PresentMode::Fifo)
         };
+        let alpha_mode = if caps.alpha_modes.contains(&CompositeAlphaMode::Opaque) {
+            CompositeAlphaMode::Opaque
+        } else {
+            caps.alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(CompositeAlphaMode::Opaque)
+        };
         let surface_config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT,
             format: swapchain_format,
             width,
             height,
             present_mode,
-            alpha_mode: CompositeAlphaMode::Opaque,
+            alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
             color_space: SurfaceColorSpace::Auto,
@@ -518,27 +533,108 @@ impl VibeRenderer {
             mapped_at_creation: false,
         });
 
-        // --- Typography: Bahnschrift (DIN 1451 geometric sans, 353 KB) + Consolas ---
+        // --- Typography: Bahnschrift + Consolas on Windows; Inter + JetBrains Mono on Linux ---
         let font_system = {
             let mut db = glyphon::fontdb::Database::new();
-            let has_bahn = db.load_font_file(r"C:\Windows\Fonts\bahnschrift.ttf").is_ok();
-            if !has_bahn {
-                let _ = db.load_font_file(r"C:\Windows\Fonts\segoeui.ttf");
-                let _ = db.load_font_file(r"C:\Windows\Fonts\segoeuib.ttf");
-            }
-            let _ = db.load_font_file(r"C:\Windows\Fonts\consola.ttf");
-            let _ = db.load_font_file(r"C:\Windows\Fonts\consolab.ttf");
-
-            if db.is_empty() {
-                FontSystem::new()
-            } else {
-                if has_bahn {
-                    db.set_sans_serif_family("Bahnschrift");
-                } else {
-                    db.set_sans_serif_family("Segoe UI");
+            #[cfg(windows)]
+            {
+                let has_bahn = db.load_font_file(r"C:\Windows\Fonts\bahnschrift.ttf").is_ok();
+                if !has_bahn {
+                    let _ = db.load_font_file(r"C:\Windows\Fonts\segoeui.ttf");
+                    let _ = db.load_font_file(r"C:\Windows\Fonts\segoeuib.ttf");
                 }
-                db.set_monospace_family("Consolas");
-                FontSystem::new_with_locale_and_db("ru-RU".to_string(), db)
+                let _ = db.load_font_file(r"C:\Windows\Fonts\consola.ttf");
+                let _ = db.load_font_file(r"C:\Windows\Fonts\consolab.ttf");
+
+                if db.is_empty() {
+                    FontSystem::new()
+                } else {
+                    if has_bahn {
+                        db.set_sans_serif_family("Bahnschrift");
+                    } else {
+                        db.set_sans_serif_family("Segoe UI");
+                    }
+                    db.set_monospace_family("Consolas");
+                    FontSystem::new_with_locale_and_db("ru-RU".to_string(), db)
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let mut sans_family: Option<&str> = None;
+                for (paths, family) in [
+                    (
+                        &[
+                            "/usr/share/fonts/inter/InterVariable.ttf",
+                            "/usr/share/fonts/TTF/Inter-Regular.ttf",
+                            "/usr/share/fonts/TTF/Inter-SemiBold.ttf",
+                            "/usr/share/fonts/OTF/Inter-Regular.otf",
+                            "/usr/share/fonts/OTF/Inter-SemiBold.otf",
+                        ][..],
+                        "Inter",
+                    ),
+                    (
+                        &[
+                            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                        ][..],
+                        "DejaVu Sans",
+                    ),
+                ] {
+                    let mut loaded = false;
+                    for p in paths {
+                        if db.load_font_file(p).is_ok() {
+                            loaded = true;
+                        }
+                    }
+                    if loaded && sans_family.is_none() {
+                        sans_family = Some(family);
+                    }
+                }
+
+                let mut mono_family: Option<&str> = None;
+                for (paths, family) in [
+                    (
+                        &[
+                            "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
+                            "/usr/share/fonts/TTF/JetBrainsMono-SemiBold.ttf",
+                            "/usr/share/fonts/TTF/JetBrainsMono-Bold.ttf",
+                        ][..],
+                        "JetBrains Mono",
+                    ),
+                    (
+                        &[
+                            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+                            "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+                            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+                        ][..],
+                        "DejaVu Sans Mono",
+                    ),
+                ] {
+                    let mut loaded = false;
+                    for p in paths {
+                        if db.load_font_file(p).is_ok() {
+                            loaded = true;
+                        }
+                    }
+                    if loaded && mono_family.is_none() {
+                        mono_family = Some(family);
+                    }
+                }
+
+                if db.is_empty() {
+                    FontSystem::new()
+                } else {
+                    if let Some(f) = sans_family {
+                        db.set_sans_serif_family(f);
+                    }
+                    if let Some(f) = mono_family {
+                        db.set_monospace_family(f);
+                    }
+                    FontSystem::new_with_locale_and_db("ru-RU".to_string(), db)
+                }
             }
         };
 

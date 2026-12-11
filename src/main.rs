@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,14 +32,19 @@ use vibe_os::ui::spine::{
     CleanOsState, CleanSpineShell, SettingsTab, SpineAction, SurfaceStyle, THEME_PRESETS, UiLang,
 };
 use vibe_os::wm::tiling::{LayoutPreset, Rect, apply_layout, launch_app};
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, RECT};
+#[cfg(windows)]
 use windows::Win32::System::Power::SetSuspendState;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, HWND_BOTTOM, HWND_TOP, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     SetWindowPos, SystemParametersInfoW,
 };
+#[cfg(windows)]
 use windows::core::{PCWSTR, w};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -62,6 +67,7 @@ enum UserEvent {
 }
 
 fn primary_screen_rect(live_mode: bool) -> Rect {
+    #[cfg(windows)]
     unsafe {
         if !live_mode {
             let mut work = RECT::default();
@@ -87,8 +93,29 @@ fn primary_screen_rect(live_mode: bool) -> Rect {
         let h = GetSystemMetrics(SM_CYSCREEN).max(720);
         Rect { x: 0, y: 0, w, h }
     }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = live_mode;
+        use x11rb::connection::Connection;
+        if let Ok((conn, screen_num)) = x11rb::connect(None) {
+            let screen = &conn.setup().roots[screen_num];
+            return Rect {
+                x: 0,
+                y: 0,
+                w: (screen.width_in_pixels as i32).max(1280),
+                h: (screen.height_in_pixels as i32).max(720),
+            };
+        }
+        Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        }
+    }
 }
 
+#[cfg(windows)]
 fn relaunch_elevated() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
@@ -115,6 +142,11 @@ fn relaunch_elevated() -> bool {
         );
         (res.0 as isize) > 32
     }
+}
+
+#[cfg(not(windows))]
+fn relaunch_elevated() -> bool {
+    false
 }
 
 fn slot_exes_from_config(cfg: &VibeConfig) -> [String; AppId::COUNT] {
@@ -403,6 +435,7 @@ impl VibeOsApp {
             .ok();
     }
 
+    #[cfg(windows)]
     fn window_hwnd(&self) -> Option<HWND> {
         let r = self.renderer.as_ref()?;
         let Ok(handle) = r.window().window_handle() else {
@@ -414,8 +447,22 @@ impl VibeOsApp {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn window_x11_id(&self) -> Option<u32> {
+        let r = self.renderer.as_ref()?;
+        let Ok(handle) = r.window().window_handle() else {
+            return None;
+        };
+        match handle.as_raw() {
+            RawWindowHandle::Xlib(h) => Some(h.window as u32),
+            RawWindowHandle::Xcb(h) => Some(h.window.get()),
+            _ => None,
+        }
+    }
+
     fn show_shell_front(&mut self) {
         self.shell_visible = true;
+        #[cfg(windows)]
         if let Some(hwnd) = self.window_hwnd() {
             unsafe {
                 let _ = SetWindowPos(
@@ -427,6 +474,18 @@ impl VibeOsApp {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE,
                 );
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(xid) = self.window_x11_id() {
+            use x11rb::connection::Connection;
+            use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt, StackMode};
+            if let Ok((conn, _)) = x11rb::connect(None) {
+                let _ = conn.configure_window(
+                    xid,
+                    &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+                );
+                let _ = conn.flush();
             }
         }
         if let Some(r) = &self.renderer {
@@ -443,7 +502,8 @@ impl VibeOsApp {
         self.shell_visible = false;
         if self.live_mode {
             // Keep VibeOS alive as the permanent OLED desktop layer underneath all apps
-            // so closing/floating any app NEVER reveals an empty black Windows void!
+            // so closing/floating any app NEVER reveals an empty black void!
+            #[cfg(windows)]
             if let Some(hwnd) = self.window_hwnd() {
                 unsafe {
                     let _ = SetWindowPos(
@@ -457,14 +517,39 @@ impl VibeOsApp {
                     );
                 }
             }
+            #[cfg(target_os = "linux")]
+            if let Some(xid) = self.window_x11_id() {
+                use x11rb::connection::Connection;
+                use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt, StackMode};
+                if let Ok((conn, _)) = x11rb::connect(None) {
+                    let _ = conn.configure_window(
+                        xid,
+                        &ConfigureWindowAux::new().stack_mode(StackMode::BELOW),
+                    );
+                    let _ = conn.flush();
+                }
+            }
         } else if let Some(r) = &self.renderer {
             r.window().set_minimized(true);
         }
     }
 
     fn restore_and_exit(&mut self, event_loop: &ActiveEventLoop) {
-        run_restore_once(self.live_mode, &self.state_path);
-        event_loop.exit();
+        #[cfg(windows)]
+        {
+            run_restore_once(self.live_mode, &self.state_path);
+            event_loop.exit();
+        }
+        #[cfg(not(windows))]
+        {
+            run_restore_once(self.live_mode, &self.state_path);
+            if self.live_mode && !self.windowed {
+                let _ = std::process::Command::new("systemctl")
+                    .arg("reboot")
+                    .spawn();
+            }
+            event_loop.exit();
+        }
     }
 
     fn focus_or_launch_app(&mut self, id: AppId) {
@@ -694,6 +779,7 @@ impl VibeOsApp {
                 self.dirty = true;
             }
             SpineAction::OpenWifiSettings => {
+                #[cfg(windows)]
                 unsafe {
                     let _ = ShellExecuteW(
                         None,
@@ -703,6 +789,12 @@ impl VibeOsApp {
                         PCWSTR::null(),
                         SW_SHOWNORMAL,
                     );
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = std::process::Command::new("alacritty")
+                        .args(["--title", "Wi-Fi Network", "-e", "nmtui"])
+                        .spawn();
                 }
             }
             SpineAction::SplitAgyChrome => {
@@ -781,7 +873,14 @@ impl VibeOsApp {
                 }
             }
             SpineAction::SleepPc => {
+                #[cfg(windows)]
                 let ok = unsafe { SetSuspendState(0, 0, 0) != 0 };
+                #[cfg(not(windows))]
+                let ok = std::process::Command::new("systemctl")
+                    .arg("suspend")
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
                 if !ok {
                     self.state.notice = Some(if self.state.ui_lang.is_en() {
                         "Could not put PC to sleep".into()
@@ -1317,10 +1416,13 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let safe_mode = args.iter().any(|a| a == "--safe" || a == "--demo");
     let windowed = args.iter().any(|a| a == "--windowed");
+    #[cfg(windows)]
     let has_watchdog = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("vibe-watchdog.exe").is_file()))
         .unwrap_or(false);
+    #[cfg(not(windows))]
+    let has_watchdog = true;
     let want_live = !safe_mode && has_watchdog;
 
     let mut startup_notice: Option<String> = None;
@@ -1347,8 +1449,12 @@ fn main() {
         .join("config.toml");
     let default_cfg = VibeConfig::default_for_current_machine();
 
+    #[cfg(windows)]
     let vhdx_cfg_path =
         PathBuf::from(format!(r"{}:\vibe-os\config.toml", default_cfg.drive_letter));
+    #[cfg(not(windows))]
+    let vhdx_cfg_path = local_cfg_path.clone();
+
     let cfg = if want_live && is_elevated() {
         match ensure_vibe_disk_mounted(&default_cfg) {
             Ok(_) => VibeConfig::load_or_create(&vhdx_cfg_path)
@@ -1368,20 +1474,29 @@ fn main() {
     };
 
     let (live_mode, _watchdog) = if want_live && is_elevated() {
-        match spawn_watchdog(std::process::id(), &state_path) {
-            Ok(wd) => {
-                if let Err(e) = enter_vibe_mode(&cfg, &state_path) {
-                    startup_notice = Some(format!("Оптимизация Windows неполная: {}", e));
+        #[cfg(windows)]
+        {
+            match spawn_watchdog(std::process::id(), &state_path) {
+                Ok(wd) => {
+                    if let Err(e) = enter_vibe_mode(&cfg, &state_path) {
+                        startup_notice = Some(format!("Оптимизация Windows неполная: {}", e));
+                    }
+                    (true, Some(wd))
                 }
-                (true, Some(wd))
+                Err(e) => {
+                    startup_notice = Some(format!(
+                        "Безопасный режим: watchdog не запустился ({}), Explorer оставлен",
+                        e
+                    ));
+                    (false, None)
+                }
             }
-            Err(e) => {
-                startup_notice = Some(format!(
-                    "Безопасный режим: watchdog не запустился ({}), Explorer оставлен",
-                    e
-                ));
-                (false, None)
-            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = enter_vibe_mode(&cfg, &state_path);
+            let _ = spawn_watchdog;
+            (true, None::<std::process::Child>)
         }
     } else {
         (false, None)

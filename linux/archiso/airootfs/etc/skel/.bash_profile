@@ -1,0 +1,4 @@
+# Auto-launch VibeOS graphical session on TTY1
+if [ -z "${DISPLAY:-}" ] && [ "$(tty 2>/dev/null)" = "/dev/tty1" ]; then
+    exec startx -- -nolisten tcp vt1
+fi

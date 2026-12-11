@@ -1,0 +1,48 @@
+# VibeOS Arch Linux — Ultra-lightweight Vibecoding OS packages
+# Graphics (Intel / AMD / fallback) + minimal Xorg + Openbox
+xorg-server
+xorg-xinit
+xorg-xrandr
+xorg-setxkbmap
+xf86-input-libinput
+mesa
+vulkan-intel
+vulkan-radeon
+vulkan-swrast
+openbox
+wmctrl
+xdotool
+
+# Networking & Audio (laptop-ready out of the box)
+networkmanager
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+
+# Studio Typography (Inter + JetBrains Mono + Cyrillic fallback)
+inter-font
+ttf-jetbrains-mono
+ttf-dejavu
+
+# Core workspace tools + Browser (Chromium for isolated profile & Gemini/Claude web apps)
+alacritty
+chromium
+git
+curl
+wget
+sudo
+nano
+rsync
+zram-generator
+base-devel
+
+# Dual-Boot Installer support (GRUB + Windows detection + NTFS)
+grub
+efibootmgr
+os-prober
+ntfs-3g
+dosfstools
+e2fsprogs
+parted
+gptfdisk

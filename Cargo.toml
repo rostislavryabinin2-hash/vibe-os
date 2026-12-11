@@ -1,6 +1,6 @@
 [package]
 name = "vibe-os"
-version = "0.5.3"
+version = "0.6.0"
 edition = "2024"
 
 [lib]
@@ -22,8 +22,10 @@ toml = "1.2"
 bytemuck = { version = "1.25", features = ["derive"] }
 pollster = "1.0"
 winit = "0.30"
-wgpu = { version = "30.0", default-features = false, features = ["dx12", "wgsl"] }
 glyphon = "0.12"
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["dx12", "wgsl"] }
 windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -51,6 +53,11 @@ windows = { version = "0.101", features = [
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["vulkan", "gles", "wgsl"] }
+x11rb = "0.13"
+libc = "0.2"
 
 [profile.release]
 opt-level = "z"

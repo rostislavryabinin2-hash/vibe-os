@@ -5,11 +5,11 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/rostislavryabinin2-hash/vibe-os/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/rostislavryabinin2-hash/vibe-os/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/rostislavryabinin2-hash/vibe-os?style=flat-square&color=c4f236)](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4ce0b3?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4d94ff?style=flat-square)](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Arch%20Linux%20ISO%20%7C%20Windows%2010%2F11-4d94ff?style=flat-square)](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest)
 
-**VibeOS** is an ultra-lightweight vibecoding OS shell on top of Windows 10/11, built in **Rust** on a custom event-driven GPU engine (`wgpu` DX12 + true-sRGB WGSL SDF shaders + `glyphon`).
+**VibeOS** is an ultra-lightweight vibecoding OS built in **Rust** on a custom event-driven GPU engine (`wgpu` Vulkan/GLES/DX12 + true-sRGB WGSL SDF shaders + `glyphon`).
 
-Designed for developers on **8 GB RAM** laptops who want a zero-distraction AI coding environment instead of Windows desktop bloat.
+Available **both** as a **true standalone 2nd OS (bootable Arch Linux Live/Dual-Boot ISO)** (~300 MB total OS RAM) and as a **Windows 10/11 desktop shell** — designed for developers on **8 GB RAM** laptops.
 
 ![VibeOS Live Tour](assets/demo.gif)
 
@@ -33,9 +33,19 @@ Designed for developers on **8 GB RAM** laptops who want a zero-distraction AI c
 
 ---
 
-## Try It in 10 Seconds (Zero Risk)
+## Option 1: Standalone 2nd OS (Arch Linux Live USB / Dual-Boot)
 
-1. Download **`VibeOS-v0.5.3-win64.zip`** (and optionally `SHA256SUMS.txt`) from [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) and extract it anywhere.
+1. Download **`VibeOS-v0.6.0-arch-x86_64.iso`** from [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest).
+2. Flash it to a USB stick using **Ventoy**, **Rufus**, or **BalenaEtcher** and boot from USB (UEFI or Legacy BIOS).
+3. You drop straight into the **VibeOS OLED desktop** in ~5 seconds — zero GNOME/KDE bloat (~300 MB total OS RAM, `zram` swap enabled, Intel/AMD Vulkan + GLES, PipeWire audio, NetworkManager **Wi-Fi** via 1-click button, Inter + JetBrains Mono fonts, Chromium + Alacritty preinstalled).
+4. **Install permanently alongside Windows (Dual-Boot):** press **`Alt+Space`** and run `alacritty -e sudo vibe-install` — formats only your dedicated Linux partition, keeps Windows & EFI untouched, and installs `GRUB + os-prober` so you can pick **VibeOS** or **Windows** at boot.
+5. Already on Arch Linux? Run `./linux/install-vibeos-arch.sh` to turn any clean Arch install into VibeOS.
+
+---
+
+## Option 2: Try on Windows 10/11 in 10 Seconds (Zero Risk)
+
+1. Download **`VibeOS-v0.6.0-win64.zip`** (and optionally `SHA256SUMS.txt`) from [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) and extract it anywhere.
 2. Double-click **`Start-SafeMode.bat`** to explore the full UI, 6 palettes, command palette, and 1-click installer **without Admin rights and without touching Windows**.
 3. Ready for maximum RAM savings? Run **`Start-VibeOS.bat`** — mounts a dedicated **50 GB `V:\` disk (VHDX)**, starts `vibe-watchdog.exe`, pauses 6 non-essential Windows background services, and keeps idle Browser/AI tabs in **EcoQoS**.
 4. Click **Exit to Win** (or press **`Ctrl+Alt+Shift+Backspace`** anytime) to cleanly restore `explorer.exe` and all services.

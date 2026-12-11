@@ -7,12 +7,38 @@ on:
     branches: ["main"]
 
 jobs:
-  check-and-test:
-    name: Clippy & Unit Tests (Windows x64)
+  windows:
+    name: Windows x64 (Clippy & Tests)
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -W clippy::all
+
+      - name: Run Unit Tests
+        run: cargo test --locked
+
+  linux:
+    name: Linux x64 (Clippy & Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install X11 / Wayland build libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev pkg-config
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

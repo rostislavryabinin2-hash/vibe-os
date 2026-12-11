@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -106,98 +107,174 @@ fn default_surface_style() -> String {
     "glass".to_string()
 }
 
-/// Auto-detects Russian vs English from the current Windows UI language so international
+/// Auto-detects Russian vs English from the current OS UI language so international
 /// GitHub users launch straight into English while Russian systems default to Russian.
 pub fn default_ui_lang() -> String {
-    let lang_id = unsafe { GetUserDefaultUILanguage() };
-    if (lang_id & 0x03FF) == 0x19 {
-        "ru".to_string()
-    } else {
-        "en".to_string()
+    #[cfg(windows)]
+    {
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        if (lang_id & 0x03FF) == 0x19 {
+            "ru".to_string()
+        } else {
+            "en".to_string()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let env_lang = std::env::var("LC_ALL")
+            .or_else(|_| std::env::var("LANG"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if env_lang.starts_with("ru") {
+            "ru".to_string()
+        } else {
+            "en".to_string()
+        }
     }
 }
 
 impl VibeConfig {
     pub fn default_for_current_machine() -> Self {
-        let user_profile = std::env::var("USERPROFILE")
-            .unwrap_or_else(|_| r"C:\Users\Public".to_string());
-        let local_app_data = std::env::var("LOCALAPPDATA")
-            .unwrap_or_else(|_| format!(r"{}\AppData\Local", user_profile));
+        #[cfg(windows)]
+        {
+            let user_profile = std::env::var("USERPROFILE")
+                .unwrap_or_else(|_| r"C:\Users\Public".to_string());
+            let local_app_data = std::env::var("LOCALAPPDATA")
+                .unwrap_or_else(|_| format!(r"{}\AppData\Local", user_profile));
 
-        Self {
-            vhdx_path: PathBuf::from(format!(r"{}\VibeOS\vibe-disk.vhdx", user_profile)),
-            drive_letter: 'V',
-            size_gb: 50,
-            idle_diet_secs: 60,
-            theme_accent: default_theme_accent(),
-            surface_style: default_surface_style(),
-            ui_lang: default_ui_lang(),
-            tutorial_seen: false,
-            apps: vec![
-                AppSpec {
-                    id: AppId::Antigravity,
-                    label: "Antigravity".to_string(),
-                    variant_key: "antigravity".to_string(),
-                    exe_path: PathBuf::from(format!(
-                        r"{}\Programs\antigravity\Antigravity.exe",
-                        local_app_data
-                    )),
-                    args: vec![],
-                    protected: true,
-                },
-                AppSpec {
-                    id: AppId::Editor,
-                    label: "VS Code".to_string(),
-                    variant_key: "vscode".to_string(),
-                    exe_path: PathBuf::from(format!(
-                        r"{}\Programs\Microsoft VS Code\Code.exe",
-                        local_app_data
-                    )),
-                    args: vec![],
-                    protected: true,
-                },
-                AppSpec {
-                    id: AppId::Gemini,
-                    label: "Gemini".to_string(),
-                    variant_key: "gemini".to_string(),
-                    exe_path: PathBuf::from(format!(
-                        r"{}\Google\Gemini\Gemini.exe",
-                        local_app_data
-                    )),
-                    args: vec![],
-                    protected: false,
-                },
-                AppSpec {
-                    id: AppId::Chrome,
-                    label: "Chrome".to_string(),
-                    variant_key: "chrome".to_string(),
-                    exe_path: PathBuf::from(
-                        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                    ),
-                    args: vec![
-                        "--user-data-dir=V:\\chrome-profile".to_string(),
-                        "--no-first-run".to_string(),
-                        "--disable-background-mode".to_string(),
-                    ],
-                    protected: false,
-                },
-                AppSpec {
-                    id: AppId::Happ,
-                    label: "Happ".to_string(),
-                    variant_key: "happ".to_string(),
-                    exe_path: PathBuf::from(r"C:\Program Files\FlyFrogLLC\Happ\Happ.exe"),
-                    args: vec![],
-                    protected: true,
-                },
-            ],
-            stop_services: vec![
-                "WSearch".to_string(),
-                "SysMain".to_string(),
-                "DiagTrack".to_string(),
-                "MapsBroker".to_string(),
-                "WerSvc".to_string(),
-                "TabletInputService".to_string(),
-            ],
+            Self {
+                vhdx_path: PathBuf::from(format!(r"{}\VibeOS\vibe-disk.vhdx", user_profile)),
+                drive_letter: 'V',
+                size_gb: 50,
+                idle_diet_secs: 60,
+                theme_accent: default_theme_accent(),
+                surface_style: default_surface_style(),
+                ui_lang: default_ui_lang(),
+                tutorial_seen: false,
+                apps: vec![
+                    AppSpec {
+                        id: AppId::Antigravity,
+                        label: "Antigravity".to_string(),
+                        variant_key: "antigravity".to_string(),
+                        exe_path: PathBuf::from(format!(
+                            r"{}\Programs\antigravity\Antigravity.exe",
+                            local_app_data
+                        )),
+                        args: vec![],
+                        protected: true,
+                    },
+                    AppSpec {
+                        id: AppId::Editor,
+                        label: "VS Code".to_string(),
+                        variant_key: "vscode".to_string(),
+                        exe_path: PathBuf::from(format!(
+                            r"{}\Programs\Microsoft VS Code\Code.exe",
+                            local_app_data
+                        )),
+                        args: vec![],
+                        protected: true,
+                    },
+                    AppSpec {
+                        id: AppId::Gemini,
+                        label: "Gemini".to_string(),
+                        variant_key: "gemini".to_string(),
+                        exe_path: PathBuf::from(format!(
+                            r"{}\Google\Gemini\Gemini.exe",
+                            local_app_data
+                        )),
+                        args: vec![],
+                        protected: false,
+                    },
+                    AppSpec {
+                        id: AppId::Chrome,
+                        label: "Chrome".to_string(),
+                        variant_key: "chrome".to_string(),
+                        exe_path: PathBuf::from(
+                            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                        ),
+                        args: vec![
+                            "--user-data-dir=V:\\chrome-profile".to_string(),
+                            "--no-first-run".to_string(),
+                            "--disable-background-mode".to_string(),
+                        ],
+                        protected: false,
+                    },
+                    AppSpec {
+                        id: AppId::Happ,
+                        label: "Happ".to_string(),
+                        variant_key: "happ".to_string(),
+                        exe_path: PathBuf::from(r"C:\Program Files\FlyFrogLLC\Happ\Happ.exe"),
+                        args: vec![],
+                        protected: true,
+                    },
+                ],
+                stop_services: vec![
+                    "WSearch".to_string(),
+                    "SysMain".to_string(),
+                    "DiagTrack".to_string(),
+                    "MapsBroker".to_string(),
+                    "WerSvc".to_string(),
+                    "TabletInputService".to_string(),
+                ],
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/home/vibe".to_string());
+            let profile_arg = format!("--user-data-dir={}/VibeOS/chrome-profile", home);
+            Self {
+                vhdx_path: PathBuf::from(format!("{}/VibeOS", home)),
+                drive_letter: 'V',
+                size_gb: 50,
+                idle_diet_secs: 60,
+                theme_accent: default_theme_accent(),
+                surface_style: default_surface_style(),
+                ui_lang: default_ui_lang(),
+                tutorial_seen: false,
+                apps: vec![
+                    AppSpec {
+                        id: AppId::Antigravity,
+                        label: "Cursor".to_string(),
+                        variant_key: "cursor".to_string(),
+                        exe_path: PathBuf::from("/usr/bin/cursor"),
+                        args: vec![],
+                        protected: true,
+                    },
+                    AppSpec {
+                        id: AppId::Editor,
+                        label: "Zed".to_string(),
+                        variant_key: "zed".to_string(),
+                        exe_path: PathBuf::from("/usr/bin/zeditor"),
+                        args: vec![],
+                        protected: true,
+                    },
+                    AppSpec {
+                        id: AppId::Gemini,
+                        label: "Gemini".to_string(),
+                        variant_key: "gemini".to_string(),
+                        exe_path: PathBuf::from("/usr/bin/chromium"),
+                        args: vec!["--app=https://gemini.google.com".to_string()],
+                        protected: false,
+                    },
+                    AppSpec {
+                        id: AppId::Chrome,
+                        label: "Chromium".to_string(),
+                        variant_key: "chrome".to_string(),
+                        exe_path: PathBuf::from("/usr/bin/chromium"),
+                        args: vec![profile_arg, "--no-first-run".to_string()],
+                        protected: false,
+                    },
+                    AppSpec {
+                        id: AppId::Happ,
+                        label: "Hiddify".to_string(),
+                        variant_key: "hiddify".to_string(),
+                        exe_path: PathBuf::from("/usr/bin/hiddify"),
+                        args: vec![],
+                        protected: true,
+                    },
+                ],
+                stop_services: Vec::new(),
+            }
         }
     }
 
@@ -210,33 +287,64 @@ impl VibeConfig {
     }
 
     pub fn projects_dir(&self) -> PathBuf {
-        PathBuf::from(format!(r"{}:\projects", self.drive_letter.to_ascii_uppercase()))
+        #[cfg(windows)]
+        {
+            PathBuf::from(format!(r"{}:\projects", self.drive_letter.to_ascii_uppercase()))
+        }
+        #[cfg(not(windows))]
+        {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/home/vibe".to_string());
+            PathBuf::from(format!("{}/VibeOS/projects", home))
+        }
     }
 
     /// Returns `V:\projects` when the VHDX drive is mounted, or `%USERPROFILE%\VibeOS\projects`
-    /// in Safe Mode so creating/opening projects works cleanly out of the box without Admin.
+    /// in Safe Mode on Windows; on Linux always uses `~/VibeOS/projects`.
     pub fn effective_projects_dir(&self) -> PathBuf {
-        let drive_root = PathBuf::from(format!(r"{}:\", self.drive_letter.to_ascii_uppercase()));
-        if drive_root.exists() {
+        #[cfg(windows)]
+        {
+            let drive_root = PathBuf::from(format!(r"{}:\", self.drive_letter.to_ascii_uppercase()));
+            if drive_root.exists() {
+                self.projects_dir()
+            } else {
+                let user_profile = std::env::var("USERPROFILE")
+                    .unwrap_or_else(|_| r"C:\Users\Public".to_string());
+                PathBuf::from(format!(r"{}\VibeOS\projects", user_profile))
+            }
+        }
+        #[cfg(not(windows))]
+        {
             self.projects_dir()
-        } else {
-            let user_profile = std::env::var("USERPROFILE")
-                .unwrap_or_else(|_| r"C:\Users\Public".to_string());
-            PathBuf::from(format!(r"{}\VibeOS\projects", user_profile))
         }
     }
 
     pub fn chrome_profile_dir(&self) -> PathBuf {
-        PathBuf::from(format!(
-            r"{}:\chrome-profile",
-            self.drive_letter.to_ascii_uppercase()
-        ))
+        #[cfg(windows)]
+        {
+            PathBuf::from(format!(
+                r"{}:\chrome-profile",
+                self.drive_letter.to_ascii_uppercase()
+            ))
+        }
+        #[cfg(not(windows))]
+        {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/home/vibe".to_string());
+            PathBuf::from(format!("{}/VibeOS/chrome-profile", home))
+        }
     }
 
     pub fn restore_state_path() -> PathBuf {
-        let local_app_data = std::env::var("LOCALAPPDATA")
-            .unwrap_or_else(|_| r"C:\Users\Public\AppData\Local".to_string());
-        PathBuf::from(format!(r"{}\VibeOS\restore_state.json", local_app_data))
+        #[cfg(windows)]
+        {
+            let local_app_data = std::env::var("LOCALAPPDATA")
+                .unwrap_or_else(|_| r"C:\Users\Public\AppData\Local".to_string());
+            PathBuf::from(format!(r"{}\VibeOS\restore_state.json", local_app_data))
+        }
+        #[cfg(not(windows))]
+        {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/home/vibe".to_string());
+            PathBuf::from(format!("{}/.config/vibe-os/restore_state.json", home))
+        }
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -305,8 +413,8 @@ mod tests {
             chrome
                 .args
                 .iter()
-                .any(|arg| arg == "--user-data-dir=V:\\chrome-profile"),
-            "Chrome must use isolated profile on V:\\"
+                .any(|arg| arg.starts_with("--user-data-dir=")),
+            "Browser must use isolated profile directory"
         );
         assert!(!chrome.protected);
 

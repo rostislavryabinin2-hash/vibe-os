@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# VibeOS Dual-Boot Installer for Arch Linux (safe alongside Windows 10/11)
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo "$0" "$@"
+fi
+
+clear
+cat <<'BANNER'
+=============================================================
+          VibeOS (Arch Linux) — Dual-Boot Installer
+=============================================================
+Safe installation alongside Windows 10/11:
+  - Formats ONLY the dedicated Linux partition you select.
+  - NEVER formats your Windows partition or EFI partition.
+  - Configures GRUB + os-prober so both VibeOS & Windows
+    appear in the boot menu.
+=============================================================
+
+BANNER
+
+echo "Available disks and partitions:"
+lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT
+echo ""
+
+read -r -p "Enter target Linux root partition (e.g. /dev/nvme0n1p5 or /dev/sda3): " ROOT_PART
+if [ ! -b "$ROOT_PART" ]; then
+    echo "[ERROR] $ROOT_PART is not a valid block device."
+    exit 1
+fi
+
+EFI_MODE=0
+EFI_PART=""
+if [ -d /sys/firmware/efi/efivars ]; then
+    EFI_MODE=1
+    AUTO_EFI=$(lsblk -rpo NAME,FSTYPE,PARTTYPE | awk '$2=="vfat" {print $1; exit}' || true)
+    echo ""
+    echo "UEFI system detected."
+    if [ -n "$AUTO_EFI" ]; then
+        echo "Detected EFI System Partition: $AUTO_EFI"
+        read -r -p "Use $AUTO_EFI as EFI partition (will NOT be formatted)? [Y/n]: " USE_AUTO
+        if [[ "${USE_AUTO:-Y}" =~ ^[Yy]$ ]]; then
+            EFI_PART="$AUTO_EFI"
+        fi
+    fi
+    if [ -z "$EFI_PART" ]; then
+        read -r -p "Enter EFI System Partition (e.g. /dev/nvme0n1p1, will NOT be formatted): " EFI_PART
+    fi
+    if [ ! -b "$EFI_PART" ]; then
+        echo "[ERROR] $EFI_PART is not a valid block device."
+        exit 1
+    fi
+else
+    echo ""
+    echo "Legacy BIOS system detected."
+    read -r -p "Enter target disk for GRUB MBR (e.g. /dev/sda): " BIOS_DISK
+    if [ ! -b "$BIOS_DISK" ]; then
+        echo "[ERROR] $BIOS_DISK is not a valid disk."
+        exit 1
+    fi
+fi
+
+read -r -p "Enter username to create [vibe]: " USERNAME
+USERNAME="${USERNAME:-vibe}"
+read -r -s -p "Enter password for $USERNAME (and root): " USERPASS
+echo ""
+if [ -z "$USERPASS" ]; then
+    USERPASS="vibe"
+    echo "Empty password entered; using default password 'vibe'."
+fi
+
+read -r -p "Enter timezone [Europe/Moscow]: " TIMEZONE
+TIMEZONE="${TIMEZONE:-Europe/Moscow}"
+
+echo ""
+echo "================ INSTALLATION SUMMARY ================"
+echo "  Target root (WILL BE FORMATTED ext4): $ROOT_PART"
+if [ "$EFI_MODE" -eq 1 ]; then
+    echo "  EFI partition (untouched, mounted):   $EFI_PART"
+else
+    echo "  GRUB BIOS disk:                       $BIOS_DISK"
+fi
+echo "  Username:                             $USERNAME"
+echo "  Timezone:                             $TIMEZONE"
+echo "======================================================"
+read -r -p "Type YES to proceed: " CONFIRM
+if [ "$CONFIRM" != "YES" ]; then
+    echo "Cancelled."
+    exit 0
+fi
+
+echo "[1/6] Formatting $ROOT_PART as ext4 (label: VibeOS)..."
+mkfs.ext4 -F -L VibeOS "$ROOT_PART"
+
+MOUNT="/mnt/vibe-install"
+mkdir -p "$MOUNT"
+mount "$ROOT_PART" "$MOUNT"
+
+if [ "$EFI_MODE" -eq 1 ]; then
+    mkdir -p "$MOUNT/boot/efi"
+    mount "$EFI_PART" "$MOUNT/boot/efi"
+fi
+
+echo "[2/6] Copying VibeOS system files to $ROOT_PART (takes ~1-2 min)..."
+rsync -aAX --info=progress2 \
+    --exclude='/dev/*' \
+    --exclude='/proc/*' \
+    --exclude='/sys/*' \
+    --exclude='/tmp/*' \
+    --exclude='/run/*' \
+    --exclude='/mnt/*' \
+    --exclude='/media/*' \
+    --exclude='/lost+found' \
+    --exclude='/etc/systemd/system/getty@tty1.service.d/autologin.conf' \
+    / "$MOUNT/"
+
+# Ensure clean live-only artifacts are removed on installed system
+rm -f "$MOUNT/etc/systemd/system/multi-user.target.wants/pacman-init.service" \
+      "$MOUNT/etc/systemd/system/etc-pacman.d-gnupg.mount" \
+      "$MOUNT/etc/mkinitcpio.conf.d/archiso.conf" 2>/dev/null || true
+
+echo "[3/6] Generating /etc/fstab..."
+genfstab -U "$MOUNT" > "$MOUNT/etc/fstab"
+
+echo "[4/6] Configuring hostname, locales, user, and autologin..."
+echo "vibeos" > "$MOUNT/etc/hostname"
+cat > "$MOUNT/etc/locale.gen" <<'EOF'
+en_US.UTF-8 UTF-8
+ru_RU.UTF-8 UTF-8
+EOF
+
+mkdir -p "$MOUNT/etc/systemd/system/getty@tty1.service.d"
+cat > "$MOUNT/etc/systemd/system/getty@tty1.service.d/autologin.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty -o '-p -f -- \\u' --noclear --autologin $USERNAME %I \$TERM
+EOF
+
+cat > "$MOUNT/etc/sudoers.d/$USERNAME" <<EOF
+$USERNAME ALL=(ALL:ALL) NOPASSWD: ALL
+EOF
+chmod 440 "$MOUNT/etc/sudoers.d/$USERNAME"
+
+echo "[5/6] Configuring installed system inside chroot (kernel initramfs + GRUB Dual-Boot)..."
+arch-chroot "$MOUNT" /bin/bash -euo pipefail <<CHROOT_EOF
+ln -sf "/usr/share/zoneinfo/$TIMEZONE" /etc/localtime
+hwclock --systohc || true
+locale-gen
+
+# Ensure user exists with VibeOS skel
+if ! id "$USERNAME" >/dev/null 2>&1; then
+    useradd -m -G wheel,audio,video,input,storage -s /bin/bash "$USERNAME"
+fi
+echo "$USERNAME:$USERPASS" | chpasswd
+echo "root:$USERPASS" | chpasswd
+
+cp -a /etc/skel/. "/home/$USERNAME/"
+chown -R "$USERNAME:$USERNAME" "/home/$USERNAME"
+
+systemctl enable NetworkManager.service
+
+# Copy live kernel to /boot if needed and regenerate standard initramfs
+if [ ! -f /boot/vmlinuz-linux ]; then
+    KVER=\$(ls /usr/lib/modules | head -n 1)
+    if [ -n "\$KVER" ] && [ -f "/usr/lib/modules/\$KVER/vmlinuz" ]; then
+        cp "/usr/lib/modules/\$KVER/vmlinuz" /boot/vmlinuz-linux
+    fi
+fi
+mkinitcpio -P
+
+# Enable os-prober so Windows Boot Manager is automatically added to GRUB
+if grep -q '^#*GRUB_DISABLE_OS_PROBER=' /etc/default/grub; then
+    sed -i 's/^#*GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=false/' /etc/default/grub
+else
+    echo 'GRUB_DISABLE_OS_PROBER=false' >> /etc/default/grub
+fi
+sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=5/' /etc/default/grub || true
+
+if [ "$EFI_MODE" -eq 1 ]; then
+    grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=VibeOS --recheck
+else
+    grub-install --target=i386-pc "$BIOS_DISK"
+fi
+grub-mkconfig -o /boot/grub/grub.cfg
+CHROOT_EOF
+
+echo "[6/6] Unmounting..."
+umount -R "$MOUNT"
+
+echo ""
+echo "============================================================="
+echo "  VibeOS installed successfully alongside Windows!"
+echo "  Remove the USB drive and run: systemctl reboot"
+echo "============================================================="

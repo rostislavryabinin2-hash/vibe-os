@@ -1,10 +1,12 @@
 use std::fs;
 use std::io::Read;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const SHELL_PREFIX_COMMANDS: &[&str] = &[
@@ -82,22 +84,35 @@ pub fn search_vibe_files(root: &Path, query: &str, limit: usize) -> Vec<String> 
 }
 
 pub fn run_micro_terminal_command(cmd: &str, cwd: &Path) -> Vec<String> {
-    let effective_cwd = if cwd.exists() {
-        cwd
-    } else {
-        Path::new("C:\\")
+    #[cfg(windows)]
+    let effective_cwd = if cwd.exists() { cwd } else { Path::new("C:\\") };
+    #[cfg(not(windows))]
+    let effective_cwd = if cwd.exists() { cwd } else { Path::new("/") };
+
+    #[cfg(windows)]
+    let spawn_res = {
+        let utf8_cmd = format!("chcp 65001 >nul & {}", cmd);
+        Command::new("cmd")
+            .arg("/C")
+            .arg(utf8_cmd)
+            .current_dir(effective_cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
     };
-    let utf8_cmd = format!("chcp 65001 >nul & {}", cmd);
-    let mut child = match Command::new("cmd")
-        .arg("/C")
-        .arg(utf8_cmd)
+    #[cfg(not(windows))]
+    let spawn_res = Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
         .current_dir(effective_cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-    {
+        .spawn();
+
+    let mut child = match spawn_res {
         Ok(c) => c,
         Err(e) => return vec![format!("Ошибка запуска: {}", e)],
     };

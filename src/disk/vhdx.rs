@@ -1,13 +1,19 @@
 use crate::config::VibeConfig;
 use std::fs;
 use std::io;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
+#[cfg(windows)]
 use windows::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar, WideCharToMultiByte};
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetShortPathNameW};
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,37 +125,74 @@ pub fn build_diskpart_script(vhdx_path: &Path, actions: &[VhdxAction]) -> String
 }
 
 pub fn init_vibe_disk_layout(drive_letter: char) -> io::Result<()> {
-    let root = format!("{}:\\", drive_letter.to_ascii_uppercase());
-    for sub in ["projects", "chrome-profile", "vibe-os"] {
-        fs::create_dir_all(PathBuf::from(&root).join(sub))?;
+    #[cfg(windows)]
+    {
+        let root = format!("{}:\\", drive_letter.to_ascii_uppercase());
+        for sub in ["projects", "chrome-profile", "vibe-os"] {
+            fs::create_dir_all(PathBuf::from(&root).join(sub))?;
+        }
+        Ok(())
     }
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        let _ = drive_letter;
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/vibe".to_string());
+        let root = PathBuf::from(home).join("VibeOS");
+        for sub in ["projects", "chrome-profile", "vibe-os"] {
+            fs::create_dir_all(root.join(sub))?;
+        }
+        Ok(())
+    }
 }
 
 pub fn query_disk_stats(drive_letter: char) -> io::Result<DiskStats> {
-    let root = format!("{}:\\\0", drive_letter.to_ascii_uppercase());
-    let wide: Vec<u16> = root.encode_utf16().collect();
-    let mut free_available: u64 = 0;
-    let mut total: u64 = 0;
-    let mut total_free: u64 = 0;
+    #[cfg(windows)]
+    {
+        let root = format!("{}:\\\0", drive_letter.to_ascii_uppercase());
+        let wide: Vec<u16> = root.encode_utf16().collect();
+        let mut free_available: u64 = 0;
+        let mut total: u64 = 0;
+        let mut total_free: u64 = 0;
 
-    unsafe {
-        GetDiskFreeSpaceExW(
-            PCWSTR(wide.as_ptr()),
-            Some(&mut free_available),
-            Some(&mut total),
-            Some(&mut total_free),
-        )
-        .map_err(|e| io::Error::other(format!("GetDiskFreeSpaceExW failed: {}", e)))?;
+        unsafe {
+            GetDiskFreeSpaceExW(
+                PCWSTR(wide.as_ptr()),
+                Some(&mut free_available),
+                Some(&mut total),
+                Some(&mut total_free),
+            )
+            .map_err(|e| io::Error::other(format!("GetDiskFreeSpaceExW failed: {}", e)))?;
+        }
+
+        Ok(DiskStats {
+            total_bytes: total,
+            free_bytes: total_free,
+            used_bytes: total.saturating_sub(total_free),
+        })
     }
-
-    Ok(DiskStats {
-        total_bytes: total,
-        free_bytes: total_free,
-        used_bytes: total.saturating_sub(total_free),
-    })
+    #[cfg(target_os = "linux")]
+    {
+        let _ = drive_letter;
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+        let path_c = std::ffi::CString::new(home)
+            .unwrap_or_else(|_| std::ffi::CString::new("/").unwrap());
+        let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::statvfs(path_c.as_ptr(), &mut vfs) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let frsize = vfs.f_frsize as u64;
+        let total = (vfs.f_blocks as u64).saturating_mul(frsize);
+        let free = (vfs.f_bavail as u64).saturating_mul(frsize);
+        Ok(DiskStats {
+            total_bytes: total,
+            free_bytes: free,
+            used_bytes: total.saturating_sub(free),
+        })
+    }
 }
 
+#[cfg(windows)]
 /// Checks via PowerShell storage cmdlets if `vhdx_path` is already attached (and on which letter, or '?' if mounted without a letter).
 fn query_attached_vhdx_letter(vhdx_path: &Path) -> Option<char> {
     let escaped = vhdx_path.to_string_lossy().replace('\'', "''");
@@ -170,6 +213,7 @@ fn query_attached_vhdx_letter(vhdx_path: &Path) -> Option<char> {
     txt.chars().next().filter(|c| c.is_ascii_alphabetic() || *c == '?')
 }
 
+#[cfg(windows)]
 pub fn detect_disk_state(vhdx_path: &Path, target_letter: char) -> DiskState {
     if !vhdx_path.exists() {
         return DiskState::Missing;
@@ -184,6 +228,7 @@ pub fn detect_disk_state(vhdx_path: &Path, target_letter: char) -> DiskState {
     DiskState::Detached
 }
 
+#[cfg(windows)]
 /// Resolves an ASCII-safe 8.3 short path for an existing parent directory when the
 /// VHDX path contains non-ASCII characters (e.g. Cyrillic usernames), so `diskpart /s`
 /// never trips over codepage mismatches.
@@ -219,21 +264,25 @@ pub fn encode_diskpart_script_bytes(script: &str) -> Vec<u8> {
     if script.is_ascii() {
         return script.as_bytes().to_vec();
     }
-    let wide: Vec<u16> = script.encode_utf16().collect();
-    unsafe {
-        let needed = WideCharToMultiByte(CP_OEMCP, 0, &wide, None, None, None);
-        if needed > 0 {
-            let mut out = vec![0u8; needed as usize];
-            let written = WideCharToMultiByte(CP_OEMCP, 0, &wide, Some(&mut out), None, None);
-            if written > 0 {
-                out.truncate(written as usize);
-                return out;
+    #[cfg(windows)]
+    {
+        let wide: Vec<u16> = script.encode_utf16().collect();
+        unsafe {
+            let needed = WideCharToMultiByte(CP_OEMCP, 0, &wide, None, None, None);
+            if needed > 0 {
+                let mut out = vec![0u8; needed as usize];
+                let written = WideCharToMultiByte(CP_OEMCP, 0, &wide, Some(&mut out), None, None);
+                if written > 0 {
+                    out.truncate(written as usize);
+                    return out;
+                }
             }
         }
     }
     script.as_bytes().to_vec()
 }
 
+#[cfg(windows)]
 fn decode_oem_output(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
@@ -284,6 +333,7 @@ pub fn summarize_diskpart_error(exit_code: Option<i32>, stdout: &str, stderr: &s
     }
 }
 
+#[cfg(windows)]
 fn run_diskpart(script: &str) -> io::Result<()> {
     if script.trim().is_empty() {
         return Ok(());
@@ -310,6 +360,7 @@ fn run_diskpart(script: &str) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 /// Idempotently mounts an existing VHDX and ensures its partition has `target_letter`,
 /// waiting up to 5s for Windows PnP to expose the partition after attach.
 fn attach_and_ensure_letter_ps(vhdx_path: &Path, target_letter: char) -> io::Result<()> {
@@ -348,44 +399,58 @@ fn attach_and_ensure_letter_ps(vhdx_path: &Path, target_letter: char) -> io::Res
 }
 
 pub fn ensure_vibe_disk_mounted(cfg: &VibeConfig) -> io::Result<DiskStats> {
-    if let Some(parent) = cfg.vhdx_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let safe_vhdx = diskpart_safe_path(&cfg.vhdx_path);
-    let state = detect_disk_state(&cfg.vhdx_path, cfg.drive_letter);
-    match state {
-        DiskState::Missing => {
-            let actions = plan_vhdx_actions(DiskState::Missing, cfg.drive_letter, cfg.size_gb);
-            let script = build_diskpart_script(&safe_vhdx, &actions);
-            run_diskpart(&script)?;
+    #[cfg(windows)]
+    {
+        if let Some(parent) = cfg.vhdx_path.parent() {
+            fs::create_dir_all(parent)?;
         }
-        DiskState::Detached | DiskState::MountedAt(_) => {
-            if state != DiskState::MountedAt(cfg.drive_letter.to_ascii_uppercase()) {
-                // Prefer PowerShell Mount-DiskImage + Set-Partition (handles PnP auto-letter cleanly),
-                // fall back to diskpart if unavailable.
-                if attach_and_ensure_letter_ps(&cfg.vhdx_path, cfg.drive_letter).is_err() {
+
+        let safe_vhdx = diskpart_safe_path(&cfg.vhdx_path);
+        let state = detect_disk_state(&cfg.vhdx_path, cfg.drive_letter);
+        match state {
+            DiskState::Missing => {
+                let actions = plan_vhdx_actions(DiskState::Missing, cfg.drive_letter, cfg.size_gb);
+                let script = build_diskpart_script(&safe_vhdx, &actions);
+                run_diskpart(&script)?;
+            }
+            DiskState::Detached | DiskState::MountedAt(_) => {
+                if state != DiskState::MountedAt(cfg.drive_letter.to_ascii_uppercase())
+                    && attach_and_ensure_letter_ps(&cfg.vhdx_path, cfg.drive_letter).is_err()
+                {
                     let actions = plan_vhdx_actions(state, cfg.drive_letter, cfg.size_gb);
                     let script = build_diskpart_script(&safe_vhdx, &actions);
                     run_diskpart(&script)?;
                 }
             }
         }
-    }
 
-    init_vibe_disk_layout(cfg.drive_letter)?;
-    query_disk_stats(cfg.drive_letter)
+        init_vibe_disk_layout(cfg.drive_letter)?;
+        query_disk_stats(cfg.drive_letter)
+    }
+    #[cfg(not(windows))]
+    {
+        init_vibe_disk_layout(cfg.drive_letter)?;
+        query_disk_stats(cfg.drive_letter)
+    }
 }
 
 pub fn detach_vibe_disk(vhdx_path: &Path) -> io::Result<()> {
-    if !vhdx_path.exists() {
-        return Ok(());
+    #[cfg(windows)]
+    {
+        if !vhdx_path.exists() {
+            return Ok(());
+        }
+        let script = format!(
+            "select vdisk file=\"{}\"\r\ndetach vdisk",
+            vhdx_path.to_string_lossy()
+        );
+        run_diskpart(&script)
     }
-    let script = format!(
-        "select vdisk file=\"{}\"\r\ndetach vdisk",
-        vhdx_path.to_string_lossy()
-    );
-    run_diskpart(&script)
+    #[cfg(not(windows))]
+    {
+        let _ = vhdx_path;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

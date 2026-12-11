@@ -1076,14 +1076,22 @@ impl CleanSpineShell {
             &mut quads,
             &mut texts,
         );
+        #[cfg(windows)]
+        let exit_label = if state.exit_confirm {
+            tr(l, "Точно выйти?", "Confirm?")
+        } else {
+            tr(l, "В Windows", "Exit to Win")
+        };
+        #[cfg(not(windows))]
+        let exit_label = if state.exit_confirm {
+            tr(l, "Точно ребут?", "Reboot?")
+        } else {
+            tr(l, "Перезагрузка", "Reboot")
+        };
         self.draw_top_pill(
             vp[0] - 140.0,
             112.0,
-            if state.exit_confirm {
-                tr(l, "Точно выйти?", "Confirm?")
-            } else {
-                tr(l, "В Windows", "Exit to Win")
-            },
+            exit_label,
             self.hovered == Some(SpineAction::ExitToWindows) || state.exit_confirm,
             true,
             false,
@@ -1852,9 +1860,13 @@ impl CleanSpineShell {
             style,
             1.0,
         ));
+        #[cfg(windows)]
+        let disk_card_title = tr(l, "ДИСК V:", "DISK V:");
+        #[cfg(not(windows))]
+        let disk_card_title = tr(l, "ДИСК /", "DISK /");
         texts.push(
             TextItem::new(
-                tr(l, "ДИСК V:", "DISK V:"),
+                disk_card_title,
                 rx + 20.0,
                 cy + 16.0,
                 11.0,
@@ -3179,7 +3191,11 @@ mod tests {
         state.ui_lang = UiLang::En;
 
         let desktop = shell.build_scene(vp, [-1000.0, -1000.0], &state);
-        for label in ["Guide", "Settings", "Sleep", "Exit to Win", "Open", "Commands", "+ New Project"] {
+        #[cfg(windows)]
+        let expected_exit = "Exit to Win";
+        #[cfg(not(windows))]
+        let expected_exit = "Reboot";
+        for label in ["Guide", "Settings", "Sleep", expected_exit, "Open", "Commands", "+ New Project"] {
             assert!(
                 desktop.texts.iter().any(|t| t.text == label),
                 "missing English desktop label: {label}"

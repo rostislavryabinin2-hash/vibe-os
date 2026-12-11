@@ -5,11 +5,11 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/rostislavryabinin2-hash/vibe-os/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/rostislavryabinin2-hash/vibe-os/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/rostislavryabinin2-hash/vibe-os?style=flat-square&color=4ce0b3)](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4ce0b3?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4d94ff?style=flat-square)](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Arch%20Linux%20ISO%20%7C%20Windows%2010%2F11-4d94ff?style=flat-square)](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest)
 
-**VibeOS** — ультралёгкая операционная оболочка поверх Windows 10/11 для вайбкодинга на **Rust** с собственным событийным GPU-движком (`wgpu` DX12 + честные sRGB WGSL SDF-шейдеры + `glyphon`).
+**VibeOS** — ультралёгкая операционная среда для вайбкодинга на **Rust** с собственным событийным GPU-движком (`wgpu` Vulkan/GLES/DX12 + честные sRGB WGSL SDF-шейдеры + `glyphon`).
 
-Создана для разработчиков на ноутбуках с **8 ГБ ОЗУ**, которым нужна чистая, быстрая среда под ИИ-разработку без фонового мусора Windows.
+Доступна **в двух форматах**: как **настоящая самостоятельная 2-я ОС (загрузочный Arch Linux ISO для флешки и Dual-Boot рядом с Windows)** (~300 МБ ОЗУ на всю ОС!) и как **оболочка поверх Windows 10/11**.
 
 ![VibeOS Демо](assets/demo.gif)
 
@@ -23,9 +23,19 @@
 
 ---
 
-## Быстрый старт за 10 секунд (без риска для Windows)
+## Вариант 1: Настоящая 2-я ОС на Arch Linux (Live USB / Dual-Boot)
 
-1. Скачай архив **`VibeOS-v0.5.3-win64.zip`** (и при желании `SHA256SUMS.txt`) из [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) и распакуй в любую папку.
+1. Скачай загрузочный образ **`VibeOS-v0.6.0-arch-x86_64.iso`** из [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest).
+2. Запиши на флешку через **Ventoy**, **Rufus** или **BalenaEtcher** и загрузись с флешки (UEFI или BIOS).
+3. Через ~5 секунд загрузится чистый **OLED-рабочий стол VibeOS** без GNOME/KDE (~300 МБ ОЗУ на всю систему, `zram`-своп, Intel/AMD Vulkan + GLES, PipeWire звук, кнопка **Wi-Fi** через `nmtui`, шрифты Inter + JetBrains Mono, Chromium и Alacritty из коробки).
+4. **Поставить 2-й ОС рядом с Windows (Dual-Boot):** нажми **`Alt+Space`** и выполни `alacritty -e sudo vibe-install` — отформатирует только выбранный тобой Linux-раздел, не тронет Windows и EFI, и настроит меню **`GRUB + os-prober`** (при включении ПК выбираешь **VibeOS** или **Windows**).
+5. Уже стоит чистый Arch Linux? Запусти `./linux/install-vibeos-arch.sh`.
+
+---
+
+## Вариант 2: Запуск поверх Windows 10/11 за 10 секунд (без риска)
+
+1. Скачай архив **`VibeOS-v0.6.0-win64.zip`** (и при желании `SHA256SUMS.txt`) из [**GitHub Releases**](https://github.com/rostislavryabinin2-hash/vibe-os/releases/latest) и распакуй в любую папку.
 2. Запусти **`Start-SafeMode.bat`** — полная проверка интерфейса, 6 тем, палитры команд и 1-клик установщика **без прав админа и без отключения `explorer.exe`**.
 3. Для максимальной экономии ОЗУ запусти **`Start-VibeOS.bat`** — смонтирует отдельный **50 ГБ диск `V:` (VHDX)**, поднимет сторожевой процесс `vibe-watchdog.exe`, поставит на паузу 6 лишних фоновых служб Windows и включит **EcoQoS RAM-диетчик**.
 4. Кнопка **«В Windows»** или хоткей **`Ctrl+Alt+Shift+Backspace`** в любой момент вернут обычный рабочий стол. На крайний случай в архиве лежит **`Restore-Windows.bat`**.
