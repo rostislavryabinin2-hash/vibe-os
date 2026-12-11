@@ -3093,11 +3093,15 @@ mod tests {
 
         // Desktop pills & action buttons
         let desktop = shell.build_scene(vp, [960.0, 540.0], &state);
+        #[cfg(windows)]
+        let expected_exit_ru = "В Windows";
+        #[cfg(not(windows))]
+        let expected_exit_ru = "Перезагрузка";
         for label in [
             "Обучение",
             "Настройки",
             "Сон",
-            "В Windows",
+            expected_exit_ru,
             "Открыть",
             "Команды",
             "+ Новый проект",
